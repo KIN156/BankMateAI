@@ -9,6 +9,7 @@ A demo bank with **fake money**. Personal and business customers log in, see bal
 | Node.js 20.19+ or 22.12+ | Vite 8 and Faker need it | If your Node is older, prefix commands with `npx -y node@22` |
 | A Postgres database | Stores users, accounts, transactions, logs | Neon branch `br-crimson-fire-bmnn48as` in project `cold-water-23143072` |
 | `backend/.env` | Holds `DATABASE_URL` | Copy `backend/.env.example`. Never commit `.env` |
+| Ollama + `qwen2.5:3b` (optional) | Local AI that understands any wording | `brew install ollama`, then `ollama serve` and `ollama pull qwen2.5:3b` (1.9 GB). Without it, the built-in answers still work |
 
 ## First run
 
@@ -74,6 +75,28 @@ It reads your own transactions and understands names even when misspelled ("omer
 | Spending last month / Biggest expense / Income this week / Any failed logins? | Answers with the trend against the previous period |
 
 Repeat payments need at least 3 evenly spaced payments (within 20%) to the same person, and either a steady amount or 6+ payments, so one-off payments aren't mistaken for habits.
+
+## Local AI (Ollama, optional)
+
+The assistant can use a small AI model running **on this Mac** through [Ollama](https://ollama.com). Nothing is sent to Claude, OpenAI or any other cloud AI.
+
+How it decides who answers:
+
+1. Every question goes to the built-in rules (`backend/assistant.js`) first. They answer the question types they know, exactly and instantly.
+2. Only when the rules don't understand a question does the local model (`backend/llm.js`) see it. The model doesn't write the answer: it picks which lookup to run (balance, a person, spending, reminders and so on), and the rules code answers from the database. So the model can't make up amounts.
+3. If Ollama isn't running, or the model fails, you get the built-in answer instead.
+
+In the chat, answers the model routed show "Local AI · understood as …", and the page header says whether local AI is on.
+
+Optional settings in `backend/.env`:
+
+| Setting | Default | Meaning |
+|---|---|---|
+| `ASSISTANT_ENGINE` | `auto` | `auto`: rules first, model for the rest. `rules`: never use the model. `llm`: model first for every question |
+| `OLLAMA_URL` | `http://127.0.0.1:11434` | Where Ollama runs |
+| `OLLAMA_MODEL` | `qwen2.5:3b` | Any Ollama model that supports tool calling. Bigger ones (`qwen2.5:7b`, `llama3.1:8b`) understand more but want about 16 GB of RAM |
+
+Examples the model handles that the rules alone don't: "yo how loaded am i rn", "should I be worried about anything in my account", "which of my friends do I pay back the most", "what did that wedding gift cost me".
 
 ## Reminders
 

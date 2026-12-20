@@ -5,6 +5,11 @@ const bcrypt = require("bcryptjs");
 const { pool, withTransaction, newReference, newAccountNumber, audit } = require("./db");
 const assistant = require("./assistant");
 const patterns = require("./patterns");
+const llm = require("./llm");
+
+// "auto" (default): use the local Ollama model when it is available, else the rules.
+// "rules": never use the model. "llm": always try the model first (still falls back on error).
+const ASSISTANT_ENGINE = (process.env.ASSISTANT_ENGINE || "auto").toLowerCase();
 
 const app = express();
 const PORT = Number(process.env.PORT) || 5001;
@@ -247,9 +252,40 @@ app.get("/api/activity", async (req, res) => {
 app.post("/api/chat", async (req, res) => {
   const { message } = req.body || {};
   if (typeof message !== "string" || !message.trim()) return res.status(400).json({ error: "A valid message is required" });
-  const result = await assistant.answer(pool, req.user, message.slice(0, 500));
-  await audit(pool, { userId: req.user.id, action: "assistant_query", details: { message: message.slice(0, 200) }, ip: ipOf(req) });
+  const text = message.slice(0, 500);
+  let result = null;
+  let fallbackReason = null;
+  const tryModel = async () => {
+    const st = await llm.status();
+    if (!st.available) { fallbackReason = st.reason; return null; }
+    try {
+      return await llm.answer(pool, req.user, text);
+    } catch (err) {
+      fallbackReason = "Local model error: " + err.message;
+      console.error("[assistant] model failed, using rules:", err.message);
+      return null;
+    }
+  };
+
+  if (ASSISTANT_ENGINE === "llm") {
+    result = await tryModel();
+    if (!result) result = { ...(await assistant.answer(pool, req.user, text)), engine: "rules" };
+  } else {
+    // Hybrid: exact rules for question types they know; the local model for everything else.
+    const ruled = { ...(await assistant.answer(pool, req.user, text)), engine: "rules" };
+    if (ruled.understood === false && ASSISTANT_ENGINE !== "rules") result = await tryModel();
+    if (!result) result = ruled;
+  }
+  if (fallbackReason) result.fallback_reason = fallbackReason;
+  delete result.understood;
+  delete result.confidence;
+  await audit(pool, { userId: req.user.id, action: "assistant_query", details: { message: message.slice(0, 200), engine: result.engine, tools: result.tools }, ip: ipOf(req) });
   res.json(result);
+});
+
+app.get("/api/assistant/status", async (req, res) => {
+  const st = ASSISTANT_ENGINE === "rules" ? { available: false, model: null, reason: "Turned off (ASSISTANT_ENGINE=rules)" } : await llm.status();
+  res.json({ engine: st.available ? st.model : "rules", ...st });
 });
 
 // ---------- Smart checks, patterns and reminders ----------

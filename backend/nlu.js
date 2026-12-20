@@ -141,7 +141,8 @@ function parseWhen(lower, now = new Date()) {
 function findPerson(msg, contacts) {
   const scored = [];
   for (const c of contacts) {
-    const names = [c.full_name, c.business_name].filter(Boolean).map((s) => s.toLowerCase());
+    // A business is paid by its business name; the owner name behind it would cause false matches ("bill" ~ "Bilal").
+    const names = (c.business_name ? [c.business_name] : [c.full_name]).filter(Boolean).map((s) => s.toLowerCase());
     let score = 0;
     for (const n of names) if (msg.lower.includes(n)) score = Math.max(score, 100);
     if (c.email && msg.lower.includes(c.email.toLowerCase())) score = Math.max(score, 100);

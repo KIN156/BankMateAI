@@ -302,6 +302,8 @@ export function Assistant({ me, go, onRemindersChanged }) {
       markUsed(err.message);
     }
   }
+  const [aiStatus, setAiStatus] = useState(null);
+  useEffect(() => { api("/assistant/status").then(setAiStatus).catch(() => {}); }, []);
   const end = useRef(null);
   useEffect(() => {
     end.current?.scrollIntoView({ behavior: "smooth", block: "nearest" });
@@ -314,8 +316,8 @@ export function Assistant({ me, go, onRemindersChanged }) {
     setMessages((m) => [...m, { role: "user", text }]);
     setMessage(""); setBusy(true);
     try {
-      const { reply, actions, suggestions } = await api("/chat", { method: "POST", body: { message: text } });
-      setMessages((m) => [...m, { role: "assistant", text: reply, actions, suggestions }]);
+      const { reply, actions, suggestions, engine, understood_as } = await api("/chat", { method: "POST", body: { message: text } });
+      setMessages((m) => [...m, { role: "assistant", text: reply, actions, suggestions, engine, understoodAs: understood_as }]);
       if (actions?.some((a) => a.type === "cancel_reminder") || /reminder|remind you/i.test(reply)) onRemindersChanged?.();
     } catch (err) {
       setMessages((m) => [...m, { role: "assistant", text: err.message }]);
@@ -327,6 +329,11 @@ export function Assistant({ me, go, onRemindersChanged }) {
       <div className="chat-heading">
         <h1>Your Personal Banking Assistant</h1>
         <p>Runs locally on your own data. No external AI service.</p>
+        {aiStatus && (
+          <p className={`engine-status ${aiStatus.available ? "on" : "off"}`}>
+            {aiStatus.available ? `Local AI on (${aiStatus.model}, via Ollama)` : `Local AI off: ${aiStatus.reason}. Using built-in answers.`}
+          </p>
+        )}
       </div>
       <div className="pill-row center">
         {["What's my sending pattern?", "Which payments repeat?", "Remind me to pay Omar $50 on Friday", "Show my reminders", "Can I afford $500?"].map((s) => (
@@ -337,6 +344,11 @@ export function Assistant({ me, go, onRemindersChanged }) {
         {messages.map((m, i) => (
           <div key={i} className={`message ${m.role}`}>
             {m.text}
+            {m.engine && m.engine !== "rules" && (
+              <div className="engine-tag" title={m.understoodAs?.length ? `Understood as: ${m.understoodAs.join(" + ")}` : "Answered by the local model"}>
+                Local AI{m.understoodAs?.length ? ` · understood as “${m.understoodAs.join("” + “")}”` : ""}
+              </div>
+            )}
             {(m.actions?.length > 0 || m.suggestions?.length > 0) && (
               <div className="msg-actions">
                 {m.actions?.map((a) =>

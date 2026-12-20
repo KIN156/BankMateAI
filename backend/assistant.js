@@ -39,10 +39,10 @@ const hasPeriod = (lower) => /\b(last month|this month|this week|past week|last 
 const W = {
   help: ["help", "what can you", "how do i", "commands", "what do you do"],
   greeting: [/^(hi|hello|hey|salam|assalam|good (morning|evening|afternoon))\b/],
-  remind: ["remind", "reminder", "alert me", "dont let me forget", "don't let me forget", "notify me"],
+  remind: ["remind", "reminder", "alert me", "dont let me forget", "don't let me forget", "notify me", "ping me", "nudge me", "tell me to", "set an alarm"],
   cancel: ["cancel", "delete", "remove", "stop", "clear"],
   pay: [/\b(send|pay|transfer|give)\b/],
-  afford: ["afford", "enough money", "enough to", "can i spend"],
+  afford: ["afford", "enough money", "enough to", "enough for", "can i spend"],
   pattern: ["pattern", "habit", "habits", "behaviour", "behavior", "who do i", "top people", "most often", "frequently", "who did i", "who i send", "who i pay", "contacts"],
   recurring: ["recurring", "regular", "subscription", "subscriptions", "repeat", "repeats", "every month", "bills", "upcoming payments", "due soon", "predict"],
   max: ["max", "maximum", "most", "biggest", "largest", "highest"],
@@ -51,10 +51,18 @@ const W = {
   total: ["how much", "total", "altogether", "sum", "spent on", "sent to"],
   avg: ["average", "usually", "typical", "normally", "avg"],
   balance: [/\b(balance|how much (money )?(do i have|is in|is left)|funds|money left)\b/],
-  spending: ["spend", "spent", "spending", "expense", "expenses", "category", "categories"],
+  spending: ["spend", "spent", "spending", "expense", "expenses", "category", "categories", "cut back", "save money", "saving", "budget", "where does my money go"],
   income: ["income", "received", "got paid", "earn", "earned", "incoming", "deposit", "deposits", "salary"],
   recent: ["recent", "history", "transactions", "latest"],
   security: ["login", "logins", "security", "session", "suspicious", "fraud", "hacked"],
+};
+
+const CATEGORY_WORDS = {
+  Utilities: ["electric", "electricity", "power bill", "utility", "utilities", "gas bill", "water bill"],
+  Groceries: ["grocer", "groceries", "supermarket"],
+  Transport: ["taxi", "cab", "ride", "uber"],
+  Dining: ["coffee", "cafe", "café"],
+  Rent: ["rent", "the flat", "apartment"],
 };
 
 // ---------- Data helpers ----------
@@ -136,7 +144,14 @@ async function answer(db, user, text) {
   const summary = patterns.summarize(allPayments);
   const contacts = await loadContacts(db, user.id, summary);
 
-  const mentioned = nlu.findPerson(msg, contacts);
+  // "the electricity bill" / "groceries" → the business this customer actually pays for that category.
+  const byCategory = () => {
+    const cat = Object.entries(CATEGORY_WORDS).find(([, words]) => words.some((w) => new RegExp(`\\b${w}\\b`).test(lower)))?.[0];
+    if (!cat) return null;
+    const top = summary.find((s) => s.payments.some((p) => p.category === cat));
+    return top ? contacts.find((c) => c.user_id === top.user_id) : null;
+  };
+  const mentioned = nlu.findPerson(msg, contacts) || byCategory();
   const pronoun = /\b(him|her|them|they|that person|same person|what about|and the|how about)\b/.test(lower);
   const person = mentioned || (pronoun && ctx.person ? contacts.find((c) => c.user_id === ctx.person) : null);
   if (mentioned) ctx.person = mentioned.user_id;
@@ -340,12 +355,14 @@ async function answer(db, user, text) {
         ? `You've spent ${money(sum)} at ${name}${lbl || " in total"} across ${plural(list.length, "payment")}.`
         : `You've sent ${name} ${money(sum)}${lbl || " in total"} across ${plural(list.length, "payment")}.`;
     else reply = personLine(p);
+    // A bare summary means we recognised the person but not the question ("am I too generous with Omar?").
+    const generic = !lbl && !nlu.has(msg, [...W.max, ...W.often, ...W.last, ...W.avg, ...W.total]) && msg.tokens.length > 3;
     if (inc.n && !lbl && !nlu.has(msg, W.max)) reply += `\n${name} has sent you ${money(inc.total)} over ${plural(inc.n, "payment")}.`;
 
     const actions = [];
     if (p.recurring) actions.push(reminderAction(p, name));
     actions.push({ label: `Send money to ${name}`, type: "prefill_transfer", to_account_id: p.account_id, to_label: name, amount: "" });
-    return { reply, actions };
+    return { reply, actions, ...(generic ? { confidence: "low" } : {}) };
   }
 
   // --- Account-level questions ---
@@ -414,9 +431,10 @@ async function answer(db, user, text) {
 
   const friend = summary.find((s) => s.customer_type === "personal");
   return {
+    understood: false,
     reply: "I didn't quite get that. Try one of these, or type “help”:",
     suggestions: ["What's my sending pattern?", friend ? `Most I've sent to ${friend.full_name.split(" ")[0]}` : "What's my balance?", "Which payments repeat?", "Show my reminders"],
   };
 }
 
-module.exports = { answer };
+module.exports = { answer, loadContacts, createReminder, listReminders, reminderAction };

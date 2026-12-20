@@ -276,3 +276,9 @@ button.sm { padding: 6px 12px; font-size: 13px; border-radius: 8px; }
 .tiny-badge { margin-left: 8px; }
 .suggest { border-color: #bfdbfe; background: #f8fbff; }
 .suggest-row { gap: 12px; padding: 8px 0; border-top: 1px solid #e2e8f0; font-size: 14px; }
+
+/* Which engine answered in the assistant */
+.engine-status { font-size: 0.8rem; margin-top: 0.4rem; }
+.engine-status.on { color: #1b7f4b; }
+.engine-status.off { color: #8a6d1d; }
+.engine-tag { margin-top: 0.45rem; font-size: 0.72rem; color: #6b7280; font-style: italic; }
