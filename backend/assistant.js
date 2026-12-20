@@ -42,7 +42,7 @@ const W = {
   remind: ["remind", "reminder", "alert me", "dont let me forget", "don't let me forget", "notify me", "ping me", "nudge me", "tell me to", "set an alarm"],
   cancel: ["cancel", "delete", "remove", "stop", "clear"],
   pay: [/\b(send|pay|transfer|give)\b/],
-  afford: ["afford", "enough money", "enough to", "enough for", "can i spend"],
+  afford: ["afford", "enough money", "enough to", "enough for", "can i spend", "could i manage", "can i manage", "within budget", "within my budget"],
   pattern: ["pattern", "habit", "habits", "behaviour", "behavior", "who do i", "top people", "most often", "frequently", "who did i", "who i send", "who i pay", "contacts"],
   recurring: ["recurring", "regular", "subscription", "subscriptions", "repeat", "repeats", "every month", "bills", "upcoming payments", "due soon", "predict"],
   max: ["max", "maximum", "most", "biggest", "largest", "highest"],
@@ -55,6 +55,10 @@ const W = {
   income: ["income", "received", "got paid", "earn", "earned", "incoming", "deposit", "deposits", "salary"],
   recent: ["recent", "history", "transactions", "latest"],
   security: ["login", "logins", "security", "session", "suspicious", "fraud", "hacked"],
+  lately: ["lately", "these days", "overdoing", "overdo", "overdid", "than usual", "than before", "than normal", "more than i", "too much", "too generous", "generous", "going up", "gone up",
+    "go up", "going down", "gone down", "increase", "increasing", "trend", "compared", "compare", "overspending"],
+  checkup: ["anything unusual", "unusual", "anything wrong", "should i worry", "worried", "worry", "everything ok", "everything okay",
+    "everything alright", "checkup", "check up", "health check", "red flags", "red flag", "anything odd", "anything strange"],
 };
 
 const CATEGORY_WORDS = {
@@ -64,6 +68,18 @@ const CATEGORY_WORDS = {
   Dining: ["coffee", "cafe", "café"],
   Rent: ["rent", "the flat", "apartment"],
 };
+
+// Who a message is about: a name ("omer" → Omar), or a category word ("the electricity
+// bill" → the business this customer actually pays for utilities). Shared with llm.js.
+function findMentioned(msg, contacts, summary) {
+  const named = nlu.findPerson(msg, contacts);
+  if (named) return { contact: named, how: "name" };
+  const cat = Object.entries(CATEGORY_WORDS).find(([, words]) => words.some((w) => new RegExp(`\\b${w}\\b`).test(msg.lower)))?.[0];
+  if (!cat) return null;
+  const top = summary.find((s) => s.payments.some((p) => p.category === cat));
+  const contact = top && contacts.find((c) => c.user_id === top.user_id);
+  return contact ? { contact, how: "category" } : null;
+}
 
 // ---------- Data helpers ----------
 async function loadContacts(db, userId, summary) {
@@ -116,7 +132,7 @@ function personLine(p) {
     `• Average ${money(p.avg)}, typical ${money(p.median)}, smallest ${money(p.min)}`,
     `• Most you've ever sent: ${money(p.max)} on ${dateStr(p.max_at)}${p.max_note ? ` (“${p.max_note}”)` : ""}`,
     `• Last payment: ${money(p.last_amount)} ${ago(p.last)}`,
-    `• About ${p.per_month} payments a month${p.favourite_day ? `, often on ${p.favourite_day}s` : ""}`,
+    `• About ${p.per_month} ${Number(p.per_month) === 1 ? "payment" : "payments"} a month${p.favourite_day ? `, often on ${p.favourite_day}s` : ""}`,
   ];
   if (p.recurring) lines.push(`• Looks ${p.recurring.kind}: ${p.recurring.when}${p.recurring.steadyAmount ? `, usually ${money(p.recurring.typical)}` : ""}. Next expected ${dateStr(p.recurring.next)}.`);
   return lines.join("\n");
@@ -128,6 +144,93 @@ const listReminders = (db, userId) => db.query(
     WHERE r.user_id = $1 AND r.status = 'pending' ORDER BY r.due_at`, [userId]).then((r) => r.rows);
 
 // ---------- Main ----------
+// ---------- Judgement answers: recent vs usual, and an account checkup ----------
+// "Recent" is the last 30 days; "usual" is the monthly average of the 90 days before that.
+const DAY = 864e5;
+function recentVsUsual(list, now = Date.now()) {
+  const recent = list.filter((p) => p.created_at > now - 30 * DAY);
+  const before = list.filter((p) => p.created_at <= now - 30 * DAY && p.created_at > now - 120 * DAY);
+  const sum = (l) => l.reduce((s, p) => s + p.amount, 0);
+  const r = sum(recent), u = Math.round(sum(before) / 3);
+  const ratio = u ? r / u : null;
+  const verdict = ratio === null ? (r ? "new" : "none") : ratio > 1.5 ? "more" : ratio < 0.67 ? "less" : "usual";
+  return { recent, recentTotal: r, usualMonthly: u, ratio, verdict };
+}
+const verdictText = (v) => ({ more: "more than usual", less: "less than usual", usual: "about your usual", new: "all of it recent (nothing in the 3 months before)", none: "nothing recently" })[v];
+const pct = (ratio) => `${Math.abs(Math.round((ratio - 1) * 100))}% ${ratio >= 1 ? "above" : "below"}`;
+
+function personTrend(p, name, allPayments) {
+  const t = recentVsUsual(p.payments);
+  const spentRecently = allPayments.filter((x) => x.created_at > Date.now() - 30 * DAY).reduce((s, x) => s + x.amount, 0);
+  const lines = [
+    t.recentTotal
+      ? `In the last 30 days you sent ${name} ${money(t.recentTotal)} (${plural(t.recent.length, "payment")}). Before that you averaged ${money(t.usualMonthly)} a month.`
+      : `You haven't sent ${name} anything in the last 30 days. Before that you averaged ${money(t.usualMonthly)} a month.`,
+  ];
+  if (t.verdict === "more" || t.verdict === "less") lines.push(`So that's ${verdictText(t.verdict)}: ${pct(t.ratio)} your normal.`);
+  else lines.push(`So that's ${verdictText(t.verdict)}.`);
+  if (t.recentTotal && spentRecently) lines.push(`${name} got ${Math.round((t.recentTotal / spentRecently) * 100)}% of everything you paid out in the last 30 days.`);
+  lines.push(`Most you've ever sent them: ${money(p.max)}${p.max_note ? ` (“${p.max_note}”)` : ""}.`);
+  return lines.join("\n");
+}
+
+function spendingTrend(allPayments) {
+  const t = recentVsUsual(allPayments);
+  if (!t.usualMonthly) return `You spent ${money(t.recentTotal)} in the last 30 days. There isn't enough history before that to compare.`;
+  const lines = [`You spent ${money(t.recentTotal)} in the last 30 days, against a usual ${money(t.usualMonthly)} a month: ${verdictText(t.verdict)}${t.verdict === "more" || t.verdict === "less" ? ` (${pct(t.ratio)})` : ""}.`];
+  const cats = [...new Set(allPayments.map((p) => p.category || "Other"))].map((c) => {
+    const ct = recentVsUsual(allPayments.filter((p) => (p.category || "Other") === c));
+    return { c, diff: ct.recentTotal - ct.usualMonthly, ...ct };
+  }).filter((x) => Math.abs(x.diff) >= 3000 && (x.verdict === "more" || x.verdict === "less" || x.verdict === "new"));
+  const up = cats.filter((x) => x.diff > 0).sort((a, b) => b.diff - a.diff).slice(0, 3);
+  const down = cats.filter((x) => x.diff < 0).sort((a, b) => a.diff - b.diff).slice(0, 3);
+  if (up.length) lines.push("Up:\n" + up.map((x) => `• ${x.c}: ${money(x.recentTotal)} vs usual ${money(x.usualMonthly)}`).join("\n"));
+  if (down.length) lines.push("Down:\n" + down.map((x) => `• ${x.c}: ${money(x.recentTotal)} vs usual ${money(x.usualMonthly)}`).join("\n"));
+  if (!up.length && !down.length) lines.push("No category moved much.");
+  return lines.join("\n");
+}
+
+async function checkup(db, user, { allPayments, summary, totalBalance }) {
+  const now = Date.now();
+  const flags = [], fine = [];
+  // 1. Failed logins in the last 7 days
+  const { rows: [lg] } = await db.query(
+    `SELECT COUNT(*) FILTER (WHERE action = 'login_failed')::int AS failed FROM audit_log
+      WHERE user_id = $1 AND created_at > now() - interval '7 days'`, [user.id]);
+  (lg.failed ? flags : fine).push(lg.failed ? `${plural(lg.failed, "failed login attempt")} in the last 7 days. If that wasn't you, change your password.` : "No failed logins in the last 7 days.");
+  // 2. Payments in the last 30 days far above what you normally send that payee, or big first payments
+  const odd = [];
+  for (const p of allPayments.filter((x) => x.created_at > now - 30 * DAY)) {
+    const earlier = allPayments.filter((x) => x.user_id === p.user_id && x.created_at < p.created_at).map((x) => x.amount).sort((a, b) => a - b);
+    const mid = Math.floor(earlier.length / 2);
+    const med = earlier.length ? (earlier.length % 2 ? earlier[mid] : Math.round((earlier[mid - 1] + earlier[mid]) / 2)) : null;
+    if (med === null && p.amount >= 10000) odd.push(`${money(p.amount)} to ${p.business_name || p.full_name} on ${dateStr(p.created_at)}: first ever payment to them`);
+    else if (med !== null && earlier.length >= 2 && p.amount >= 5000 && p.amount > med * 2.5) odd.push(`${money(p.amount)} to ${p.business_name || p.full_name} on ${dateStr(p.created_at)}: you usually send ${money(med)}`);
+  }
+  if (odd.length) flags.push("Payments that stand out:\n" + odd.slice(0, 4).map((o) => `  – ${o}`).join("\n"));
+  else fine.push("No unusual payments in the last 30 days.");
+  // 3. Spending vs usual
+  const t = recentVsUsual(allPayments);
+  if (t.verdict === "more") flags.push(`Spending is ${pct(t.ratio)} usual: ${money(t.recentTotal)} in 30 days vs ${money(t.usualMonthly)} a month normally.`);
+  else fine.push(`Spending is ${verdictText(t.verdict)} (${money(t.recentTotal)} in the last 30 days).`);
+  // 4. Reminders overdue, and whether the balance covers what's coming
+  const { rows: [rm] } = await db.query(
+    `SELECT COUNT(*) FILTER (WHERE due_at < now())::int AS overdue,
+            COALESCE(SUM(amount_cents) FILTER (WHERE due_at < now() + interval '30 days'), 0)::bigint AS due
+       FROM reminders WHERE user_id = $1 AND status = 'pending'`, [user.id]);
+  if (rm.overdue) flags.push(`${plural(rm.overdue, "reminder")} overdue.`);
+  const upcomingRepeats = summary.filter((p) => p.recurring && p.recurring.next < new Date(now + 30 * DAY)).reduce((s, p) => s + p.recurring.typical, 0);
+  const needed = Math.max(Number(rm.due), upcomingRepeats) + t.usualMonthly;
+  if (totalBalance < needed) flags.push(`Your balance (${money(totalBalance)}) may not cover the next month: about ${money(needed)} of usual spending and upcoming payments.`);
+  else fine.push(`Your balance covers the next month (about ${money(needed)} expected).`);
+
+  const reply = (flags.length ? `Account checkup: ${plural(flags.length, "thing")} to look at.\n` + flags.map((f) => `⚠️ ${f}`).join("\n") + "\n" : "Account checkup: all clear.\n")
+    + fine.map((f) => `✅ ${f}`).join("\n");
+  const actions = [{ label: "Open Security log", type: "open", page: "activity" }];
+  if (rm.overdue) actions.push({ label: "Open Reminders", type: "open", page: "reminders" });
+  return { reply, actions };
+}
+
 async function answer(db, user, text) {
   const msg = nlu.parse(text);
   const lower = msg.lower;
@@ -144,14 +247,7 @@ async function answer(db, user, text) {
   const summary = patterns.summarize(allPayments);
   const contacts = await loadContacts(db, user.id, summary);
 
-  // "the electricity bill" / "groceries" → the business this customer actually pays for that category.
-  const byCategory = () => {
-    const cat = Object.entries(CATEGORY_WORDS).find(([, words]) => words.some((w) => new RegExp(`\\b${w}\\b`).test(lower)))?.[0];
-    if (!cat) return null;
-    const top = summary.find((s) => s.payments.some((p) => p.category === cat));
-    return top ? contacts.find((c) => c.user_id === top.user_id) : null;
-  };
-  const mentioned = nlu.findPerson(msg, contacts) || byCategory();
+  const mentioned = findMentioned(msg, contacts, summary)?.contact || null;
   const pronoun = /\b(him|her|them|they|that person|same person|what about|and the|how about)\b/.test(lower);
   const person = mentioned || (pronoun && ctx.person ? contacts.find((c) => c.user_id === ctx.person) : null);
   if (mentioned) ctx.person = mentioned.user_id;
@@ -317,6 +413,9 @@ async function answer(db, user, text) {
     return { reply: lines.join("\n"), actions: [{ label: "See people in Insights", type: "open", page: "insights" }] };
   }
 
+  // --- Account checkup: "anything unusual?", "should I worry?" ---
+  if (nlu.has(msg, W.checkup) && !person) return checkup(db, user, { allPayments, summary, totalBalance });
+
   // --- Questions about one person ---
   if (person) {
     const name = person.business_name || person.full_name;
@@ -342,7 +441,8 @@ async function answer(db, user, text) {
     const maxP = list.reduce((a, b) => (b.amount > a.amount ? b : a));
 
     let reply;
-    if (nlu.has(msg, W.max))
+    if (nlu.has(msg, W.lately) && !lbl) reply = personTrend(p, name, allPayments);
+    else if (nlu.has(msg, W.max))
       reply = `The most you've sent ${name}${lbl} is ${money(maxP.amount)}, on ${dateStr(maxP.created_at)}${maxP.description ? ` (“${maxP.description}”)` : ""}. Your typical payment to them is ${money(p.median)}.`;
     else if (nlu.has(msg, W.often))
       reply = `You've paid ${name} ${plural(list.length, "time")}${lbl || " so far"}, about ${p.per_month} a month${p.favourite_day ? `, most often on ${p.favourite_day}s` : ""}.${p.recurring ? ` It looks ${p.recurring.kind} (${p.recurring.when}).` : ""}`;
@@ -356,7 +456,8 @@ async function answer(db, user, text) {
         : `You've sent ${name} ${money(sum)}${lbl || " in total"} across ${plural(list.length, "payment")}.`;
     else reply = personLine(p);
     // A bare summary means we recognised the person but not the question ("am I too generous with Omar?").
-    const generic = !lbl && !nlu.has(msg, [...W.max, ...W.often, ...W.last, ...W.avg, ...W.total]) && msg.tokens.length > 3;
+    const generic = !lbl && !nlu.has(msg, [...W.max, ...W.often, ...W.last, ...W.avg, ...W.total, ...W.lately]) && msg.tokens.length > 3
+      && !/\b(tell me about|what about|how about|info on|details on|summary|overview)\b/.test(lower);
     if (inc.n && !lbl && !nlu.has(msg, W.max)) reply += `\n${name} has sent you ${money(inc.total)} over ${plural(inc.n, "payment")}.`;
 
     const actions = [];
@@ -366,12 +467,14 @@ async function answer(db, user, text) {
   }
 
   // --- Account-level questions ---
+  if (nlu.has(msg, W.lately) && !hasPeriod(lower)) return { reply: spendingTrend(allPayments), actions: [{ label: "Open Insights", type: "open", page: "insights" }] };
+
   if (nlu.has(msg, W.balance)) {
     const lines = accts.map((a) => `• ${a.nickname || a.account_type} (…${a.account_number.slice(-4)}): ${money(a.balance_cents)}`);
     return { reply: `You have ${money(totalBalance)} across ${plural(accts.length, "account")}:\n${lines.join("\n")}` };
   }
 
-  if (nlu.has(msg, W.max) && nlu.has(msg, ["expense", "expenses", "payment", "spend", "spent", "purchase", "transaction"])) {
+  if (nlu.has(msg, W.max) && nlu.has(msg, ["expense", "expenses", "payment", "spend", "spent", "purchase", "transaction", "bought", "buy"])) {
     const per = periodFrom(lower);
     const list = allPayments.filter((p) => p.created_at >= per.from && p.created_at <= per.to);
     if (!list.length) return { reply: `No payments found ${per.label}.` };
@@ -437,4 +540,4 @@ async function answer(db, user, text) {
   };
 }
 
-module.exports = { answer, loadContacts, createReminder, listReminders, reminderAction };
+module.exports = { answer, loadContacts, createReminder, listReminders, reminderAction, findMentioned };

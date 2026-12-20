@@ -162,6 +162,8 @@ app.post("/api/transfers", async (req, res) => {
   const amountCents = Math.round(Number(amount) * 100);
   if (!Number.isFinite(amountCents) || amountCents <= 0) return res.status(400).json({ error: "Enter an amount greater than 0" });
   if (amountCents > MAX_TRANSFER_CENTS) return res.status(400).json({ error: "Amount is over the $1,000,000 transfer limit" });
+  if (![from_account_id, to_account_id].every((v) => Number.isSafeInteger(Number(v)) && Number(v) > 0))
+    return res.status(400).json({ error: "Choose an account to send from and someone to send to" });
   if (Number(from_account_id) === Number(to_account_id)) return res.status(400).json({ error: "Choose a different account to send to" });
 
   try {
@@ -273,7 +275,8 @@ app.post("/api/chat", async (req, res) => {
   } else {
     // Hybrid: exact rules for question types they know; the local model for everything else.
     const ruled = { ...(await assistant.answer(pool, req.user, text)), engine: "rules" };
-    if (ruled.understood === false && ASSISTANT_ENGINE !== "rules") result = await tryModel();
+    // The model also gets a say when the rules only recognised a person but not the question.
+    if ((ruled.understood === false || ruled.confidence === "low") && ASSISTANT_ENGINE !== "rules") result = await tryModel();
     if (!result) result = ruled;
   }
   if (fallbackReason) result.fallback_reason = fallbackReason;
@@ -405,4 +408,5 @@ app.use((err, req, res, next) => {
 
 app.listen(PORT, "127.0.0.1", () => {
   console.log(`BankMate AI server running at http://localhost:${PORT}`);
+  if (ASSISTANT_ENGINE !== "rules") llm.warmUp();
 });

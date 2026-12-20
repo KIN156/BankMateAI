@@ -83,10 +83,23 @@ The assistant can use a small AI model running **on this Mac** through [Ollama](
 How it decides who answers:
 
 1. Every question goes to the built-in rules (`backend/assistant.js`) first. They answer the question types they know, exactly and instantly.
-2. Only when the rules don't understand a question does the local model (`backend/llm.js`) see it. The model doesn't write the answer: it picks which lookup to run (balance, a person, spending, reminders and so on), and the rules code answers from the database. So the model can't make up amounts.
-3. If Ollama isn't running, or the model fails, you get the built-in answer instead.
+2. Only when the rules don't understand a question (or recognise the person but not the question) does the local model (`backend/llm.js`) see it. The model doesn't write the answer: it picks which lookup to run (balance, a person, spending, reminders and so on), and the rules code answers from the database. So the model can't make up amounts.
+3. Code double-checks the model's pick: the person comes from your real contact list (not the model's spelling), "lately / more than usual" means a trend question, an amount plus "afford / manage / budget" means an affordability check, and money words are never treated as off-topic.
+4. If Ollama isn't running, or the model fails, you get the built-in answer instead. The server loads the model when it starts, so the first question isn't slow.
 
 In the chat, answers the model routed show "Local AI · understood as …", and the page header says whether local AI is on.
+
+### Judgement questions
+
+These are worked out by code from your data, never guessed by the model:
+
+- **Trend for a person** ("am I too generous with Omar lately?"): the last 30 days against your monthly average for the 3 months before, with a verdict (more, less or about your usual), their share of everything you paid out, and the most you've ever sent them.
+- **Spending trend** ("is my spending going up?"): the same comparison overall, plus the categories that moved most.
+- **Account checkup** ("anything unusual?", "should I worry?"): failed logins in the last 7 days, payments in the last 30 days that are far above what you usually send that payee (or a big first payment to someone new), spending against usual, overdue reminders, and whether your balance covers the next month.
+
+### Measuring it
+
+`npm run eval:ai` (in `backend`, with Ollama running and the demo data seeded) asks the model 42 questions and scores whether it picked the right lookup and person. 12 of them are a held-out set that was never used to tune the prompts. With `qwen2.5:3b` the last run scored 41/42 (30/30 tuned, 11/12 held-out). It went from 80% to 98% with the changes above. Scores can move by about one question between runs.
 
 Optional settings in `backend/.env`:
 
@@ -96,7 +109,7 @@ Optional settings in `backend/.env`:
 | `OLLAMA_URL` | `http://127.0.0.1:11434` | Where Ollama runs |
 | `OLLAMA_MODEL` | `qwen2.5:3b` | Any Ollama model that supports tool calling. Bigger ones (`qwen2.5:7b`, `llama3.1:8b`) understand more but want about 16 GB of RAM |
 
-Examples the model handles that the rules alone don't: "yo how loaded am i rn", "should I be worried about anything in my account", "which of my friends do I pay back the most", "what did that wedding gift cost me".
+Examples the model handles that the rules alone don't: "yo how loaded am i rn", "give me a quick health check on my finances", "which of my friends do I pay back the most", "move 50 bucks to omar", "what subscriptions do I have".
 
 ## Reminders
 

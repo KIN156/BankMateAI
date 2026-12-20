@@ -37,7 +37,11 @@ const TOOLS = [
   { name: "cancel_reminder", description: "Cancel a reminder.", parameters: { id: { type: "integer" }, person: { type: "string" } } },
   { name: "prepare_transfer", description: "The user wants to send / pay / transfer money to someone.", parameters: { person: { type: "string" } }, required: ["person"] },
   { name: "can_afford", description: "Whether the user can afford something or has enough money for it.", parameters: {} },
-  { name: "security", description: "Logins, failed logins, suspicious activity, account safety, anything worrying.", parameters: {} },
+  { name: "security", description: "Logins, failed logins, someone trying to get into the account.", parameters: {} },
+  { name: "compare_recent", description: "Whether the user is spending or sending MORE or LESS than usual lately, trends, going up or down, too much / too generous. Give person if it is about one person.",
+    parameters: { person: { type: "string", description: "Name if about one person, else leave out" } } },
+  { name: "checkup", description: "A general check of the account: anything unusual, anything to worry about, is everything ok, red flags.", parameters: {} },
+  { name: "off_topic", description: "The message is NOT about the user's own money or account (general knowledge, jokes, weather, chit-chat).", parameters: {} },
 ].map((t) => ({ type: "function", function: { name: t.name, description: t.description,
   parameters: { type: "object", properties: t.parameters, required: t.required || [] } } }));
 
@@ -49,15 +53,20 @@ function systemPrompt(user, payees) {
     "Use earlier messages only to work out who 'him', 'her' or 'them' refers to, and pass the real name.",
     "Examples:",
     "- 'which friends do I pay the most' -> sending_pattern",
-    "- 'should I be worried about anything' / 'is my account safe' -> security",
-    "- 'where can I cut back' / 'am I spending too much' -> spending",
+    "- 'should I be worried about anything' / 'is everything ok' -> checkup",
+    "- 'did anyone try to log in' -> security",
+    "- 'am I overdoing it with Sara lately' -> compare_recent {person: Sara}",
+    "- 'where can I cut back' -> spending",
+    "- 'am I spending too much these days' -> compare_recent",
     "- 'do I still owe Sara' / 'have I paid Sara this month' -> person {name: Sara, aspect: last}",
     "- 'what did the wedding gift cost' -> biggest_payment",
     "- 'ping me friday to pay the electricity bill' -> create_reminder {person: <the utilities business>, when: friday}",
     "- 'is it enough for a 3k laptop' -> can_afford",
-    "If the message has nothing to do with the user's money or account, do not call a tool; reply in one short sentence saying you help with their BankMate account.",
+    "If the message has nothing to do with the user's own money or account, call off_topic.",
   ].filter(Boolean).join("\n");
 }
+
+const OFF_TOPIC = "I can only help with your BankMate account: balances, people you pay, spending, repeat payments and reminders.";
 
 const PRONOUN = /^(him|her|them|they|it|someone|somebody|that person|this person|me|you)$/i;
 
@@ -90,6 +99,8 @@ function toQuestion(name, a, typedAmount) {
     case "prepare_transfer": return `send ${who} ${amt}`.trim();
     case "can_afford": return `can i afford ${amt}`.trim();
     case "security": return "any failed logins";
+    case "compare_recent": return who ? `am i sending ${who} more than usual` : "is my spending going up compared to usual";
+    case "checkup": return "anything unusual";
     default: return null;
   }
 }
@@ -103,15 +114,29 @@ function remember(userId, user, assistant) {
 }
 
 // ---------- Ollama ----------
-async function ollamaChat(messages) {
+async function ollamaChat(messages, tools = TOOLS) {
   const res = await fetch(`${OLLAMA_URL}/api/chat`, {
     method: "POST",
     signal: AbortSignal.timeout(TIMEOUT_MS),
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ model: MODEL, messages, tools: TOOLS, stream: false, keep_alive: "30m", options: { temperature: 0, num_ctx: 4096 } }),
+    body: JSON.stringify({ model: MODEL, messages, tools, stream: false, keep_alive: "30m", options: { temperature: 0, num_ctx: 4096 } }),
   });
   if (!res.ok) throw new Error(`Ollama returned ${res.status}: ${(await res.text()).slice(0, 200)}`);
   return (await res.json()).message;
+}
+
+// Load the model into memory when the server starts, so the first question isn't slow.
+async function warmUp() {
+  const st = await status();
+  if (!st.available) return console.log(`[assistant] local AI off: ${st.reason}`);
+  const t0 = Date.now();
+  try {
+    await fetch(`${OLLAMA_URL}/api/chat`, { method: "POST", signal: AbortSignal.timeout(TIMEOUT_MS),
+      body: JSON.stringify({ model: MODEL, messages: [], keep_alive: "30m", stream: false }) });
+    console.log(`[assistant] local AI ready: ${MODEL} loaded in ${((Date.now() - t0) / 1000).toFixed(1)}s`);
+  } catch (err) {
+    console.log(`[assistant] could not warm up ${MODEL}: ${err.message}`);
+  }
 }
 
 async function status() {
@@ -125,20 +150,94 @@ async function status() {
   }
 }
 
-async function answer(db, user, text) {
-  const payees = patterns.summarize(await patterns.outgoing(db, user.id)).slice(0, 12)
+// The user's payees and contacts, loaded once per question (or once per eval run).
+async function userContext(db, userId) {
+  const summary = patterns.summarize(await patterns.outgoing(db, userId));
+  const contacts = await rules.loadContacts(db, userId, summary);
+  const payees = summary.slice(0, 12)
     .map((p) => `${p.name}: ${[...new Set(p.payments.map((x) => x.category).filter(Boolean))].slice(0, 2).join("/") || "transfers"}`);
-  const messages = [{ role: "system", content: systemPrompt(user, payees) }, ...(history.get(user.id) || []), { role: "user", content: text }];
+  return { summary, contacts, payees };
+}
+
+// Questions whose answer is about one person when a person is named in them.
+const PERSON_TOOLS = new Set(["person", "create_reminder", "cancel_reminder", "prepare_transfer", "compare_recent"]);
+const SWITCH_TO_PERSON = new Set(["sending_pattern", "biggest_payment", "repeat_payments", "spending", "security", "recent_transactions", "income"]);
+const MONEY_WORDS = /\b(pay|paid|pays|money|bought|buy|purchase|spend|spent|scheduled|schedule|remind|reminder|reminders|account|balance|bank|send|sent|transfer|salary|bill|bills|owe|cash|saving|savings|budget|afford|income|login|due)\b/;
+const LATELY = /\b(lately|these days|than usual|than before|than normal|too much|too generous|generous|overdoing|going up|gone up|trend)\b/;
+function aspectOf(lower) {
+  if (/\b(most|biggest|largest|highest|max|maximum)\b/.test(lower)) return "max";
+  if (/\b(how often|how many times)\b/.test(lower)) return "how_often";
+  if (/\b(last time|last paid|when (was|did)|have i paid|did i pay)\b/.test(lower)) return "last";
+  if (/\b(normally|usually|typically|average|on average)\b/.test(lower)) return "usual";
+  if (/\b(in total|altogether|overall)\b/.test(lower)) return "total";
+  return "summary";
+}
+
+// The model is good at WHAT kind of question it is, but sloppy about WHO it is about.
+// Code knows the user's contacts exactly, so code decides the person.
+function correct(calls, text, ctx) {
+  const msg = nlu.parse(text);
+  const found = rules.findMentioned(msg, ctx.contacts, ctx.summary);
+  const label = found && (found.contact.business_name || found.contact.full_name);
+  return calls.map((c) => {
+    if (c.name === "off_topic") return c;
+    // An amount plus "afford / manage / budget / enough" is always an affordability question.
+    if (c.name !== "can_afford" && c.name !== "prepare_transfer" && c.name !== "create_reminder"
+      && nlu.parseAmount(msg.lower, { loose: true }) && /\b(afford|manage|budget|enough|within)\b/.test(msg.lower)) return { name: "can_afford", args: {} };
+    // "...lately / more than usual / too generous" about a person is a trend question.
+    if (c.name === "person" && LATELY.test(msg.lower)) c = { name: "compare_recent", args: { ...c.args } };
+    // ...and a trend question needs trend words; "how much do I normally give Omar" is a plain person question.
+    if (c.name === "compare_recent" && found && !LATELY.test(msg.lower) && !/\b(more|less|increase|decrease|up|down)\b/.test(msg.lower))
+      c = { name: "person", args: { name: label, aspect: aspectOf(msg.lower) } };
+    if (found && SWITCH_TO_PERSON.has(c.name) && (found.how === "name" || !["spending"].includes(c.name))) {
+      return { name: "person", args: { name: label, aspect: aspectOf(msg.lower), period: c.args.period }, corrected: true };
+    }
+    if (PERSON_TOOLS.has(c.name)) {
+      const args = { ...c.args };
+      if (found) { args.name = label; args.person = label; } // the real name, not "her" or a garbled one
+      if (c.name === "person" && (!args.aspect || args.aspect === "summary")) args.aspect = aspectOf(msg.lower);
+      return { ...c, args };
+    }
+    return c;
+  });
+}
+
+// Ask the model which lookup(s) answer the message. Returns { calls: [{name, args}], content }.
+async function route(db, user, text, { ctx } = {}) {
+  ctx = ctx || (await userContext(db, user.id));
+  const messages = [{ role: "system", content: systemPrompt(user, ctx.payees) }, ...(history.get(user.id) || []), { role: "user", content: text }];
   let msg = await ollamaChat(messages);
+  if (!msg.tool_calls?.length && !(msg.content || "").trim()) {
+    // Some wordings make the small model reply with nothing at all; framing it as a bank question fixes that.
+    const framed = messages.slice(0, -1).concat({ role: "user", content: `Question from a bank customer about their own account: "${text}"` });
+    msg = await ollamaChat(framed);
+  }
   if (!msg.tool_calls?.length) {
     // Greetings and "help" never reach the model, so give it one more chance to pick a lookup.
     messages.push({ role: "assistant", content: msg.content || "" }, { role: "user", content: "If my message is about my money or account in any way, call the closest tool now. Otherwise just reply briefly." });
     msg = await ollamaChat(messages);
   }
+  // Money words mean it is about their account: never let that be "off topic".
+  const offTopic = msg.tool_calls?.length && msg.tool_calls.every((c) => c.function?.name === "off_topic");
+  if (offTopic && MONEY_WORDS.test(text.toLowerCase())) {
+    messages.push({ role: "assistant", content: "" }, { role: "user", content: "That message IS about my bank account (my payments, purchases, reminders or money). Call the closest tool." });
+    msg = await ollamaChat(messages, TOOLS.filter((t) => t.function.name !== "off_topic"));
+  }
   // Small models sometimes write the tool name as plain text instead of calling it.
   const named = TOOLS.find((t) => (msg.content || "").trim().replace(/[`"().]/g, "") === t.function.name);
   if (!msg.tool_calls?.length && named) msg.tool_calls = [{ function: { name: named.function.name, arguments: {} } }];
-  const calls = (msg.tool_calls || []).slice(0, MAX_CALLS);
+  const calls = (msg.tool_calls || []).slice(0, MAX_CALLS).map((c) => {
+    let args = c.function?.arguments || {};
+    if (typeof args === "string") { try { args = JSON.parse(args); } catch { args = {}; } }
+    return { name: c.function?.name, args };
+  });
+  return { calls: correct(calls, text, ctx), content: msg.content || "" };
+}
+
+async function answer(db, user, text) {
+  const routed = await route(db, user, text);
+  const calls = routed.calls.filter((c) => c.name !== "off_topic");
+  const msg = { content: routed.calls.length && !calls.length ? OFF_TOPIC : routed.content };
 
   if (!calls.length) {
     const reply = (msg.content || "").replace(/\*\*|__/g, "").trim();
@@ -153,10 +252,8 @@ async function answer(db, user, text) {
   const parts = [];
   const actions = [];
   const understood = [];
-  for (const call of calls) {
-    let args = call.function?.arguments || {};
-    if (typeof args === "string") { try { args = JSON.parse(args); } catch { args = {}; } }
-    const q = toQuestion(call.function?.name, args, typedAmount);
+  for (const { name, args } of calls) {
+    const q = toQuestion(name, args, typedAmount);
     if (!q) continue;
     const r = await rules.answer(db, user, q);
     if (r.understood === false) continue;
@@ -170,4 +267,4 @@ async function answer(db, user, text) {
   return { reply, actions, engine: MODEL, understood_as: understood };
 }
 
-module.exports = { answer, status, MODEL };
+module.exports = { answer, route, status, warmUp, userContext, MODEL };

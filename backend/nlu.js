@@ -138,6 +138,13 @@ function parseWhen(lower, now = new Date()) {
 
 // ---------- People ----------
 // contacts: [{ user_id, full_name, business_name, email, ... }]
+// Everyday words that are one letter away from a name ("been" ~ "Bean", "bill" ~ "Bilal")
+// and so must never fuzzy-match a person or business.
+const COMMON_WORDS = new Set(("been seen when then than that what with have more most much many some same time times sent rent went want "
+  + "into onto from over your mine this them they their there here were where much make made back pack paid said sale bill fill will "
+  + "week weak month year last next soon done gone give gave take took lend owed owes plan once ever even only also just like love life "
+  + "good food card cash bank fund funds safe save less lost left help need sort ping").split(" "));
+
 function findPerson(msg, contacts) {
   const scored = [];
   for (const c of contacts) {
@@ -149,7 +156,7 @@ function findPerson(msg, contacts) {
     const parts = names.flatMap((n) => tokenize(n)).filter((p) => p.length >= 3 && !["the", "and", "co", "inc", "ltd"].includes(p));
     for (const p of parts) for (const t of msg.tokens) {
       if (t === p) score = Math.max(score, 60 + p.length);
-      else if (p.length >= 4 && t.length >= 4 && editDistance(t, p) <= 1) score = Math.max(score, 40 + p.length);
+      else if (p.length >= 4 && t.length >= 4 && !COMMON_WORDS.has(t) && editDistance(t, p) <= 1) score = Math.max(score, 40 + p.length);
     }
     if (score) scored.push({ c, score: score + Math.min(Number(c.sent_count || 0), 20) / 10 });
   }
