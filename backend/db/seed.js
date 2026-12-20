@@ -76,7 +76,7 @@ async function main() {
     console.log("Creating tables…");
     await client.query(fs.readFileSync(path.join(__dirname, "schema.sql"), "utf8"));
     console.log("Clearing old data…");
-    await client.query("TRUNCATE audit_log, sessions, transactions, accounts, users RESTART IDENTITY CASCADE");
+    await client.query("TRUNCATE reminders, audit_log, sessions, transactions, accounts, users RESTART IDENTITY CASCADE");
 
     const people = [...FIXED, ...randomCustomers(14)];
     const hash = await bcrypt.hash(DEMO_PASSWORD, 10);
@@ -133,7 +133,7 @@ async function main() {
           if (when > now) continue;
           const merchant = faker.helpers.weightedArrayElement([
             { weight: 4, value: merchants[0] }, { weight: 6, value: merchants[1] }, { weight: 4, value: merchants[2] },
-            { weight: 1, value: merchants[3] }, { weight: 2, value: merchants[4] },
+            { weight: 2, value: merchants[4] },
           ]);
           const amount = faker.number.int({ min: merchant.range[0] * 100, max: merchant.range[1] * 100 });
           events.push({ when, from: checking, to: merchant.accts[0], amount, kind: "payment", category: merchant.category,
@@ -152,6 +152,33 @@ async function main() {
         }
       }
     }
+
+    // ---- Repeating patterns the assistant can learn ----
+    const who = (email) => people.find((p) => p.email === email);
+    const ayesha = who("ayesha@demo.bankmate"), omar = who("omar@demo.bankmate"), sara = who("sara@demo.bankmate");
+    const utilities = who("brightutil@demo.bankmate");
+    const jitter = (d, days) => new Date(d.getTime() + faker.number.int({ min: -days, max: days }) * 864e5);
+    const monthly = (from, to, day, cents, desc, category, spread = 1, vary = 0) => {
+      for (let m = 0; m < MONTHS + 1; m++) {
+        const when = jitter(new Date(start.getFullYear(), start.getMonth() + m, day, 11), spread);
+        if (when > now || when < start) continue;
+        const amt = vary ? cents + faker.number.int({ min: -vary, max: vary }) : cents;
+        events.push({ when, from: from.accts[0], to: to.accts[0], amount: amt, kind: from.customer_type === "personal" && to.customer_type === "personal" ? "transfer" : "payment", category, description: desc, by: from.id });
+      }
+    };
+    monthly(ayesha, sara, 1, 450_00, "Rent share", "Rent", 1);
+    monthly(omar, sara, 10, 200_00, "Car loan repayment", "Loan", 1);
+    for (const p of personal) monthly(p, utilities, 15, 110_00, "Electricity & gas bill", "Utilities", 2, 35_00);
+    // Friday lunch: Sara pays Ayesha back most weeks
+    for (let d = new Date(start); d < now; d.setDate(d.getDate() + 1)) {
+      if (d.getDay() === 5 && faker.datatype.boolean(0.85))
+        events.push({ when: new Date(d.getFullYear(), d.getMonth(), d.getDate(), 13, 30), from: sara.accts[0], to: ayesha.accts[0],
+          amount: faker.number.int({ min: 15, max: 28 }) * 100, kind: "transfer", category: "Dining", description: "Friday lunch", by: sara.id });
+    }
+    // One-off big payments so "max sent to" is interesting
+    events.push({ when: new Date(now.getTime() - 75 * 864e5), from: ayesha.accts[0], to: omar.accts[0], amount: 600_00, kind: "transfer", category: "Gift", description: "Wedding gift", by: ayesha.id });
+    events.push({ when: new Date(now.getTime() - 40 * 864e5), from: ayesha.accts[0], to: omar.accts[0], amount: 85_00, kind: "transfer", category: "Transfer", description: "Concert tickets", by: ayesha.id });
+    events.push({ when: new Date(now.getTime() - 12 * 864e5), from: ayesha.accts[0], to: omar.accts[0], amount: 40_00, kind: "transfer", category: "Transfer", description: "Dinner split", by: ayesha.id });
 
     events.sort((a, b) => a.when - b.when);
     const txRows = [];

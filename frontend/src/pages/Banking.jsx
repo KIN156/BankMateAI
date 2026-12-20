@@ -69,12 +69,13 @@ export function Overview({ me, go }) {
   );
 }
 
-export function SendMoney({ me, onDone }) {
+export function SendMoney({ me, onDone, prefill }) {
   const [from, setFrom] = useState(me.accounts[0]?.id || "");
   const [q, setQ] = useState("");
   const [matches, setMatches] = useState(null);
-  const [to, setTo] = useState(null);
-  const [amount, setAmount] = useState("");
+  const [to, setTo] = useState(prefill?.to_account_id ? { account_id: prefill.to_account_id, label: prefill.to_label } : null);
+  const [amount, setAmount] = useState(prefill?.amount ?? "");
+  const [check, setCheck] = useState(null);
   const [description, setDescription] = useState("");
   const [step, setStep] = useState("form");
   const [msg, setMsg] = useState({ error: "", ok: "" });
@@ -95,7 +96,12 @@ export function SendMoney({ me, onDone }) {
     if (!to) return setMsg({ error: "Choose who to send to", ok: "" });
     if (!(Number(amount) > 0)) return setMsg({ error: "Enter an amount greater than 0", ok: "" });
     if (Number(amount) * 100 > Number(fromAcct.balance_cents)) return setMsg({ error: "Insufficient funds in that account", ok: "" });
+    setCheck(null);
     setStep("confirm");
+    // Compare with the user's usual payments to this person before they confirm.
+    api("/transfers/preview", { method: "POST", body: { from_account_id: Number(from), to_account_id: to.account_id, amount: Number(amount) } })
+      .then(setCheck)
+      .catch(() => setCheck({ warnings: [], notes: [] }));
   }
 
   async function send() {
@@ -157,6 +163,7 @@ export function SendMoney({ me, onDone }) {
               </div>
             )}
 
+            {to && <p className="selected-to">Sending to: <strong>{to.label}</strong></p>}
             <form onSubmit={review}>
               <label className="field">Amount (USD)
                 <input type="number" min="0.01" step="0.01" value={amount} onChange={(e) => setAmount(e.target.value)} placeholder="0.00" />
@@ -174,6 +181,9 @@ export function SendMoney({ me, onDone }) {
             <p>Send <strong>{money(Number(amount) * 100)}</strong></p>
             <p>from <strong>{fromAcct.nickname}</strong> to <strong>{to.label}</strong>?</p>
             {description && <p className="muted">“{description}”</p>}
+            {!check && <p className="muted small">Checking against your usual payments…</p>}
+            {check?.warnings.map((w) => <p key={w} className="warning">⚠️ {w}</p>)}
+            {check?.notes.map((n) => <p key={n} className="note">{n}</p>)}
             <div className="inline">
               <button className="primary" onClick={send}>Confirm and send</button>
               <button className="secondary" onClick={() => setStep("form")}>Back</button>
@@ -198,6 +208,35 @@ export function Transactions() {
   );
 }
 
+function PeopleCard() {
+  const { data } = useLoad("/insights/people");
+  if (!data) return null;
+  return (
+    <div className="card">
+      <h3>Who you pay, and how</h3>
+      <p className="muted">Learned from every payment you've made. Repeat payments are spotted automatically.</p>
+      <table className="table">
+        <thead><tr><th>Who</th><th className="num">Times</th><th className="num">Total</th><th className="num">Usual</th><th className="num">Most ever</th><th>Last</th><th>Pattern</th></tr></thead>
+        <tbody>
+          {data.map((p) => (
+            <tr key={p.user_id}>
+              <td>{p.name}{p.customer_type === "business" && <span className="badge business tiny-badge">business</span>}</td>
+              <td className="num">{p.count}</td>
+              <td className="num">{money(p.total)}</td>
+              <td className="num">{money(p.median)}</td>
+              <td className="num">{money(p.max)}<div className="muted small">{new Date(p.max_at).toLocaleDateString()}</div></td>
+              <td className="nowrap">{new Date(p.last).toLocaleDateString()}</td>
+              <td>{p.recurring
+                ? <span className="chip">{p.recurring.kind}, {p.recurring.when.replace("around the ", "~")}</span>
+                : p.favourite_day ? <span className="muted small">often {p.favourite_day}s</span> : <span className="muted small">irregular</span>}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
 export function Insights() {
   const { data } = useLoad("/insights");
   if (!data) return <div className="page"><p className="muted">Loading…</p></div>;
@@ -218,6 +257,7 @@ export function Insights() {
           </div>
         ))}
       </div>
+      <PeopleCard />
       <div className="card">
         <h3>Money in vs. out by month</h3>
         <div className="legend"><span className="dot in" /> In <span className="dot out" /> Out</div>
@@ -236,12 +276,32 @@ export function Insights() {
   );
 }
 
-export function Assistant({ me }) {
+export function Assistant({ me, go, onRemindersChanged }) {
   const [message, setMessage] = useState("");
   const [busy, setBusy] = useState(false);
   const [messages, setMessages] = useState([
-    { role: "assistant", text: `Hello ${me.user.full_name.split(" ")[0]}! Ask me about your balance, spending, income or recent transactions. Type "help" for examples.` },
+    { role: "assistant", text: `Hello ${me.user.full_name.split(" ")[0]}! I learn from your payments: ask who you pay most, the most you've sent someone, or have me set reminders. Type "help" for examples.` },
   ]);
+
+  // Buttons attached to an assistant reply.
+  async function runAction(a, msgIndex) {
+    const markUsed = (note) => setMessages((m) => m.map((x, i) => (i === msgIndex ? { ...x, used: { ...(x.used || {}), [a.label]: note } } : x)));
+    try {
+      if (a.type === "open") return go(a.page);
+      if (a.type === "prefill_transfer") return go("send", { to_account_id: a.to_account_id, to_label: a.to_label, amount: a.amount });
+      if (a.type === "cancel_reminder") {
+        await api(`/reminders/${a.id}`, { method: "PATCH", body: { action: "cancel" } });
+        markUsed("Cancelled ✓");
+      }
+      if (a.type === "create_reminder") {
+        const r = await api("/reminders", { method: "POST", body: { ...a.reminder, source: "suggested" } });
+        markUsed(`Reminder set for ${when(r.due_at)} ✓`);
+      }
+      onRemindersChanged?.();
+    } catch (err) {
+      markUsed(err.message);
+    }
+  }
   const end = useRef(null);
   useEffect(() => {
     end.current?.scrollIntoView({ behavior: "smooth", block: "nearest" });
@@ -254,8 +314,9 @@ export function Assistant({ me }) {
     setMessages((m) => [...m, { role: "user", text }]);
     setMessage(""); setBusy(true);
     try {
-      const { reply } = await api("/chat", { method: "POST", body: { message: text } });
-      setMessages((m) => [...m, { role: "assistant", text: reply }]);
+      const { reply, actions, suggestions } = await api("/chat", { method: "POST", body: { message: text } });
+      setMessages((m) => [...m, { role: "assistant", text: reply, actions, suggestions }]);
+      if (actions?.some((a) => a.type === "cancel_reminder") || /reminder|remind you/i.test(reply)) onRemindersChanged?.();
     } catch (err) {
       setMessages((m) => [...m, { role: "assistant", text: err.message }]);
     } finally { setBusy(false); }
@@ -268,12 +329,25 @@ export function Assistant({ me }) {
         <p>Runs locally on your own data. No external AI service.</p>
       </div>
       <div className="pill-row center">
-        {["What's my balance?", "How much did I spend this month?", "Biggest expense last month", "Recent transactions"].map((s) => (
+        {["What's my sending pattern?", "Which payments repeat?", "Remind me to pay Omar $50 on Friday", "Show my reminders", "Can I afford $500?"].map((s) => (
           <button key={s} className="pill" onClick={() => send(null, s)}>{s}</button>
         ))}
       </div>
       <div className="chat-messages" aria-live="polite">
-        {messages.map((m, i) => <div key={i} className={`message ${m.role}`}>{m.text}</div>)}
+        {messages.map((m, i) => (
+          <div key={i} className={`message ${m.role}`}>
+            {m.text}
+            {(m.actions?.length > 0 || m.suggestions?.length > 0) && (
+              <div className="msg-actions">
+                {m.actions?.map((a) =>
+                  m.used?.[a.label]
+                    ? <span key={a.label} className="chip">{m.used[a.label]}</span>
+                    : <button key={a.label} className="pill" onClick={() => runAction(a, i)}>{a.label}</button>)}
+                {m.suggestions?.map((s) => <button key={s} className="pill" onClick={() => send(null, s)}>{s}</button>)}
+              </div>
+            )}
+          </div>
+        ))}
         {busy && <div className="message assistant">Looking that up…</div>}
         <div ref={end} />
       </div>
@@ -288,6 +362,7 @@ export function Assistant({ me }) {
 const ACTION_LABELS = {
   login: "Logged in", login_failed: "Failed login", logout: "Logged out", register: "Opened account",
   transfer: "Sent money", transfer_failed: "Transfer failed", assistant_query: "Asked assistant", seed: "Demo data created",
+  reminder_created: "Reminder added", reminder_done: "Reminder done", reminder_cancel: "Reminder cancelled", reminder_snooze: "Reminder snoozed", reminder_auto_done: "Reminder ticked off by payment",
 };
 
 function detailText(a) {
@@ -296,6 +371,7 @@ function detailText(a) {
   if (a.action === "transfer_failed") return `${d.reason}${d.amount_cents ? ` (${money(d.amount_cents)})` : ""}`;
   if (a.action === "assistant_query") return `“${d.message}”`;
   if (a.action === "login_failed") return d.email || "";
+  if (a.action.startsWith("reminder")) return d.title || "";
   return "";
 }
 

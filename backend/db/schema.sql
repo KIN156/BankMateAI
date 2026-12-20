@@ -65,3 +65,19 @@ CREATE TABLE IF NOT EXISTS audit_log (
   created_at  TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 CREATE INDEX IF NOT EXISTS audit_user_idx ON audit_log(user_id, created_at DESC);
+
+-- Reminders: created from chat, from the Reminders page, or suggested from detected patterns.
+CREATE TABLE IF NOT EXISTS reminders (
+  id                    SERIAL PRIMARY KEY,
+  user_id               INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  title                 TEXT NOT NULL,
+  amount_cents          BIGINT CHECK (amount_cents IS NULL OR amount_cents > 0),
+  recipient_account_id  INTEGER REFERENCES accounts(id),
+  due_at                TIMESTAMPTZ NOT NULL,
+  repeat                TEXT NOT NULL DEFAULT 'none' CHECK (repeat IN ('none', 'weekly', 'monthly')),
+  status                TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'done', 'cancelled')),
+  source                TEXT NOT NULL DEFAULT 'manual' CHECK (source IN ('manual', 'chat', 'suggested')),
+  created_at            TIMESTAMPTZ NOT NULL DEFAULT now(),
+  completed_at          TIMESTAMPTZ
+);
+CREATE INDEX IF NOT EXISTS reminders_user_idx ON reminders(user_id, status, due_at);

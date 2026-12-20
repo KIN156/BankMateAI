@@ -4,6 +4,7 @@ const crypto = require("crypto");
 const bcrypt = require("bcryptjs");
 const { pool, withTransaction, newReference, newAccountNumber, audit } = require("./db");
 const assistant = require("./assistant");
+const patterns = require("./patterns");
 
 const app = express();
 const PORT = Number(process.env.PORT) || 5001;
@@ -185,6 +186,7 @@ app.post("/api/transfers", async (req, res) => {
       });
       return t;
     });
+    await completeRemindersFor(req.user.id, tx.to_account_id);
     res.status(201).json(tx);
   } catch (err) {
     if (err.status) {
@@ -245,9 +247,88 @@ app.get("/api/activity", async (req, res) => {
 app.post("/api/chat", async (req, res) => {
   const { message } = req.body || {};
   if (typeof message !== "string" || !message.trim()) return res.status(400).json({ error: "A valid message is required" });
-  const reply = await assistant.answer(pool, req.user, message.slice(0, 500));
+  const result = await assistant.answer(pool, req.user, message.slice(0, 500));
   await audit(pool, { userId: req.user.id, action: "assistant_query", details: { message: message.slice(0, 200) }, ip: ipOf(req) });
-  res.json({ reply });
+  res.json(result);
+});
+
+// ---------- Smart checks, patterns and reminders ----------
+
+// Shown on the confirm screen before money moves.
+app.post("/api/transfers/preview", async (req, res) => {
+  const { from_account_id, to_account_id, amount } = req.body || {};
+  const { rows: [from] } = await pool.query("SELECT balance_cents FROM accounts WHERE id = $1 AND user_id = $2", [Number(from_account_id), req.user.id]);
+  if (!from) return res.status(403).json({ error: "That isn't your account" });
+  res.json(await patterns.checkTransfer(pool, req.user.id, Number(to_account_id), Math.round(Number(amount) * 100), Number(from.balance_cents)));
+});
+
+app.get("/api/insights/people", async (req, res) => {
+  const people = await patterns.people(pool, req.user.id);
+  res.json(people.map(({ payments, ...p }) => p));
+});
+
+const REPEAT_SQL = { weekly: "7 days", monthly: "1 month" };
+async function finishReminder(r) {
+  if (r.repeat !== "none") {
+    // Roll a repeating reminder forward past now.
+    await pool.query(
+      `UPDATE reminders SET due_at = due_at + $2::interval * GREATEST(1, CEIL(EXTRACT(EPOCH FROM (now() - due_at)) / EXTRACT(EPOCH FROM $2::interval)))::float8
+        WHERE id = $1`, [r.id, REPEAT_SQL[r.repeat]]);
+    const { rows: [n] } = await pool.query("SELECT due_at FROM reminders WHERE id = $1", [r.id]);
+    if (new Date(n.due_at) <= new Date()) await pool.query("UPDATE reminders SET due_at = due_at + $2::interval WHERE id = $1", [r.id, REPEAT_SQL[r.repeat]]);
+  } else {
+    await pool.query("UPDATE reminders SET status = 'done', completed_at = now() WHERE id = $1", [r.id]);
+  }
+}
+
+// Paying someone ticks off a reminder to pay them that is due within 7 days.
+async function completeRemindersFor(userId, toAccountId) {
+  const { rows } = await pool.query(
+    `SELECT r.* FROM reminders r JOIN accounts a ON a.id = r.recipient_account_id
+      WHERE r.user_id = $1 AND r.status = 'pending'
+        AND a.user_id = (SELECT user_id FROM accounts WHERE id = $2)
+        AND r.due_at < now() + interval '7 days'`, [userId, toAccountId]);
+  for (const r of rows) {
+    await finishReminder(r);
+    await audit(pool, { userId, action: "reminder_auto_done", details: { reminder_id: r.id, title: r.title } });
+  }
+}
+
+app.get("/api/reminders", async (req, res) => {
+  const { rows } = await pool.query(
+    `SELECT r.*, COALESCE(u.business_name, u.full_name) AS recipient_name, (r.due_at <= now() + interval '1 day') AS due_soon
+       FROM reminders r LEFT JOIN accounts a ON a.id = r.recipient_account_id LEFT JOIN users u ON u.id = a.user_id
+      WHERE r.user_id = $1 AND (r.status = 'pending' OR r.completed_at > now() - interval '30 days')
+      ORDER BY (r.status = 'pending') DESC, r.due_at`, [req.user.id]);
+  res.json(rows);
+});
+
+app.post("/api/reminders", async (req, res) => {
+  const { title, amount, amount_cents, recipient_account_id, due_at, repeat, source } = req.body || {};
+  const cents = amount_cents != null ? Number(amount_cents) : amount ? Math.round(Number(amount) * 100) : null;
+  if (!title || !String(title).trim()) return res.status(400).json({ error: "Give the reminder a title" });
+  const due = new Date(due_at);
+  if (isNaN(due)) return res.status(400).json({ error: "Pick a valid date and time" });
+  if (cents != null && !(cents > 0)) return res.status(400).json({ error: "Amount must be greater than 0" });
+  const { rows: [r] } = await pool.query(
+    `INSERT INTO reminders (user_id, title, amount_cents, recipient_account_id, due_at, repeat, source)
+     VALUES ($1,$2,$3,$4,$5,$6,$7) RETURNING *`,
+    [req.user.id, String(title).slice(0, 120), cents, recipient_account_id || null, due,
+     ["weekly", "monthly"].includes(repeat) ? repeat : "none", ["chat", "suggested"].includes(source) ? source : "manual"]);
+  await audit(pool, { userId: req.user.id, action: "reminder_created", details: { id: r.id, title: r.title } });
+  res.status(201).json(r);
+});
+
+app.patch("/api/reminders/:id", async (req, res) => {
+  const { rows: [r] } = await pool.query("SELECT * FROM reminders WHERE id = $1 AND user_id = $2", [Number(req.params.id), req.user.id]);
+  if (!r) return res.status(404).json({ error: "Reminder not found" });
+  const { action, minutes } = req.body || {};
+  if (action === "done") await finishReminder(r);
+  else if (action === "snooze") await pool.query("UPDATE reminders SET due_at = now() + ($2 || ' minutes')::interval WHERE id = $1", [r.id, Math.min(Math.max(Number(minutes) || 60, 5), 60 * 24 * 7)]);
+  else if (action === "cancel") await pool.query("UPDATE reminders SET status = 'cancelled' WHERE id = $1", [r.id]);
+  else return res.status(400).json({ error: "Unknown action" });
+  await audit(pool, { userId: req.user.id, action: "reminder_" + action, details: { id: r.id, title: r.title } });
+  res.json({ ok: true });
 });
 
 // ---------- Admin: the full record of everything ----------

@@ -259,3 +259,20 @@ button.link { background: none; color: #2563eb; padding: 4px; }
 .demo-grid button { display: flex; flex-direction: column; align-items: flex-start; gap: 3px; text-align: left; border: 1px solid #e2e8f0; background: #f8fafc; border-radius: 10px; padding: 10px; cursor: pointer; }
 .demo-grid button:hover { border-color: #2563eb; }
 code { background: #f1f5f9; padding: 1px 5px; border-radius: 4px; }
+
+/* ---------- Smart assistant, reminders ---------- */
+.msg-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
+.msg-actions .pill { background: white; }
+.warning { background: #fff7ed; color: #9a3412; border-radius: 8px; padding: 8px 12px; font-size: 14px !important; }
+.note { background: #f1f5f9; color: #334155; border-radius: 8px; padding: 8px 12px; font-size: 14px !important; }
+.selected-to { font-size: 14px; color: #334155; margin: 0 0 14px; }
+button.sm { padding: 6px 12px; font-size: 13px; border-radius: 8px; }
+.due-banner { display: flex; flex-direction: column; gap: 8px; padding: 12px 24px 0; max-width: 1100px; margin: 0 auto; }
+.due-item { display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; background: #eff6ff; border: 1px solid #bfdbfe; border-radius: 12px; padding: 10px 14px; font-size: 14px; }
+.due-item.overdue { background: #fff7ed; border-color: #fed7aa; }
+.reminder-form { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 0 16px; }
+.actions { display: flex; gap: 6px; justify-content: flex-end; flex-wrap: wrap; }
+.chip.tiny { margin-left: 8px; font-size: 11px; }
+.tiny-badge { margin-left: 8px; }
+.suggest { border-color: #bfdbfe; background: #f8fbff; }
+.suggest-row { gap: 12px; padding: 8px 0; border-top: 1px solid #e2e8f0; font-size: 14px; }

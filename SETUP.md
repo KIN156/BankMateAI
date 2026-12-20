@@ -51,10 +51,36 @@ npm run dev                   # app on http://localhost:5173
 | `accounts` | Account number, type (checking/savings/business), balance in cents, status |
 | `transactions` | Every money movement: from, to, amount, kind, category, note, reference, who initiated it |
 | `sessions` | Logins: hashed token, IP, browser, expiry, logout time |
-| `audit_log` | Append-only log: logins, failed logins, sign-ups, transfers, failed transfers, assistant questions |
+| `audit_log` | Append-only log: logins, failed logins, sign-ups, transfers, failed transfers, assistant questions, reminder changes |
+| `reminders` | Title, amount, who to pay, due time, repeat (none/weekly/monthly), status, and whether it came from chat or a suggestion |
 
 Transfers lock both accounts, check the balance and write the transaction and audit entry in one database transaction, so money is never lost or duplicated and balances can't go negative.
 
-## Assistant questions it understands
+## The assistant (runs locally, no external AI)
 
-Balance · recent transactions · spending (this week / this month / last month / year) · biggest expense · income · recent logins · "help". It will not move money from chat; transfers go through the Send Money screen with a confirmation step.
+It reads your own transactions and understands names even when misspelled ("omer" → Omar), amounts ("$50", "1.5k", "50 bucks"), dates ("Friday", "tomorrow at 5pm", "on the 1st", "every month") and follow-ups ("how often do I pay **him**?").
+
+| Ask | It answers with |
+|---|---|
+| What's the most I've sent to Omar? | The max amount, its date and note, plus your usual amount |
+| How often do I pay Sara? / When did I last pay her? | Count, payments per month, favourite day, next expected payment |
+| What's my sending pattern? / Who do I pay most? | Top people and businesses by total, count and max; your busiest day |
+| Which payments repeat? | Detected weekly and monthly habits, with one-click reminders |
+| Remind me to pay Omar $50 on Friday | Creates a reminder (asks "when?" if you leave the date out) |
+| Remind me every month on the 1st to pay rent | A repeating reminder |
+| Show my reminders / Cancel reminder 2 | Lists or cancels them |
+| Send Sara 1.5k | Prepares the transfer and warns if it's unusual. It never sends money from chat |
+| Can I afford $500? | Balance minus reminders due in 30 days, compared with your monthly spending |
+| Spending last month / Biggest expense / Income this week / Any failed logins? | Answers with the trend against the previous period |
+
+Repeat payments need at least 3 evenly spaced payments (within 20%) to the same person, and either a steady amount or 6+ payments, so one-off payments aren't mistaken for habits.
+
+## Reminders
+
+- Create them from chat, from the **Reminders** page, or from **suggestions** based on detected repeat payments.
+- A banner shows reminders due within a day, with **Pay now** (opens Send Money prefilled), **Done** and **Snooze**.
+- Paying the person ticks off a matching reminder due within 7 days. Repeating reminders roll to the next week or month.
+
+## Smart checks before sending
+
+The confirm screen compares the transfer with your history and warns about a first payment to someone, an amount far above the most you've ever sent them, or a transfer that uses over half the account.
