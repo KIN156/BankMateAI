@@ -279,9 +279,45 @@ export function Insights() {
 export function Assistant({ me, go, onRemindersChanged }) {
   const [message, setMessage] = useState("");
   const [busy, setBusy] = useState(false);
-  const [messages, setMessages] = useState([
-    { role: "assistant", text: `Hello ${me.user.full_name.split(" ")[0]}! I learn from your payments: ask who you pay most, the most you've sent someone, or have me set reminders. Type "help" for examples.` },
-  ]);
+  // The conversation is kept for this browser tab, so it survives switching pages.
+  const storeKey = `bankmate_chat_${me.user.id}`;
+  const [messages, setMessages] = useState(() => {
+    try {
+      const saved = JSON.parse(sessionStorage.getItem(storeKey));
+      if (Array.isArray(saved) && saved.length) return saved;
+    } catch { /* start fresh */ }
+    return [{ role: "assistant", text: `Hello ${me.user.full_name.split(" ")[0]}! I learn from your payments: ask who you pay most, the most you've sent someone, or have me set reminders. Type "help" for examples.` }];
+  });
+  useEffect(() => { sessionStorage.setItem(storeKey, JSON.stringify(messages.slice(-60))); }, [messages, storeKey]);
+
+  // Reminders that come due pop up in the chat (checked every 15 seconds while it is open).
+  const changed = useRef(onRemindersChanged);
+  useEffect(() => { changed.current = onRemindersChanged; });
+  useEffect(() => {
+    const seenKey = `bankmate_announced_${me.user.id}`;
+    const check = async () => {
+      const rows = await api("/reminders").catch(() => []);
+      const seen = new Set(JSON.parse(sessionStorage.getItem(seenKey) || "[]"));
+      // id@due_at: a snoozed or repeating reminder is announced again at its new time.
+      const due = rows.filter((r) => r.status === "pending" && new Date(r.due_at) <= new Date() && !seen.has(`${r.id}@${r.due_at}`));
+      if (!due.length) return;
+      due.forEach((r) => seen.add(`${r.id}@${r.due_at}`));
+      sessionStorage.setItem(seenKey, JSON.stringify([...seen].slice(-200)));
+      setMessages((m) => [...m, ...due.map((r) => ({
+        role: "assistant", reminder: true,
+        text: `⏰ Reminder: ${r.title}${r.amount_cents && !r.title.includes("$") ? ` (${money(r.amount_cents)})` : ""}\nDue ${when(r.due_at)}${r.repeat !== "none" ? `, repeats ${r.repeat}` : ""}.`,
+        actions: [
+          ...(r.recipient_account_id ? [{ label: "Pay now", type: "prefill_transfer", to_account_id: r.recipient_account_id, to_label: r.recipient_name, amount: r.amount_cents ? r.amount_cents / 100 : "" }] : []),
+          { label: "Done", type: "reminder_done", id: r.id },
+          { label: "Snooze 1 hour", type: "reminder_snooze", id: r.id, minutes: 60 },
+        ],
+      }))]);
+      changed.current?.();
+    };
+    check();
+    const t = setInterval(check, 15000);
+    return () => clearInterval(t);
+  }, [me.user.id]);
 
   // Buttons attached to an assistant reply.
   async function runAction(a, msgIndex) {
@@ -289,6 +325,14 @@ export function Assistant({ me, go, onRemindersChanged }) {
     try {
       if (a.type === "open") return go(a.page);
       if (a.type === "prefill_transfer") return go("send", { to_account_id: a.to_account_id, to_label: a.to_label, amount: a.amount });
+      if (a.type === "reminder_done") {
+        await api(`/reminders/${a.id}`, { method: "PATCH", body: { action: "done" } });
+        markUsed("Done ✓");
+      }
+      if (a.type === "reminder_snooze") {
+        const r = await api(`/reminders/${a.id}`, { method: "PATCH", body: { action: "snooze", minutes: a.minutes } });
+        markUsed(`Snoozed until ${when(r.due_at)} ✓`);
+      }
       if (a.type === "cancel_reminder") {
         await api(`/reminders/${a.id}`, { method: "PATCH", body: { action: "cancel" } });
         markUsed("Cancelled ✓");
@@ -342,7 +386,7 @@ export function Assistant({ me, go, onRemindersChanged }) {
       </div>
       <div className="chat-messages" aria-live="polite">
         {messages.map((m, i) => (
-          <div key={i} className={`message ${m.role}`}>
+          <div key={i} className={`message ${m.role}${m.reminder ? " reminder" : ""}`}>
             {m.text}
             {m.engine && m.engine !== "rules" && (
               <div className="engine-tag" title={m.understoodAs?.length ? `Understood as: ${m.understoodAs.join(" + ")}` : "Answered by the local model"}>

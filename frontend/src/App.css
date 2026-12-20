@@ -282,3 +282,6 @@ button.sm { padding: 6px 12px; font-size: 13px; border-radius: 8px; }
 .engine-status.on { color: #1b7f4b; }
 .engine-status.off { color: #8a6d1d; }
 .engine-tag { margin-top: 0.45rem; font-size: 0.72rem; color: #6b7280; font-style: italic; }
+
+/* A reminder that came due, posted into the chat */
+.message.assistant.reminder { border-left: 4px solid #f59e0b; background: #fffbeb; white-space: pre-line; }

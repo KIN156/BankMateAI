@@ -113,7 +113,9 @@ Examples the model handles that the rules alone don't: "yo how loaded am i rn", 
 
 ## Reminders
 
-- Create them from chat, from the **Reminders** page, or from **suggestions** based on detected repeat payments.
+- Create them from chat, from the **Reminders** page, or from **suggestions** based on detected repeat payments. Saying just "set a reminder" makes the assistant ask what it is for and when.
+- When a reminder comes due it **pops up in the assistant chat** (checked every 15 seconds while the chat is open) with Pay now, Done and Snooze buttons, and in the banner on every page. The chat keeps its history while you switch pages, until you log out.
+- Resetting the demo data adds a few reminders. Ayesha and Omar each have one that is already due, so you can see the pop-up straight away.
 - A banner shows reminders due within a day, with **Pay now** (opens Send Money prefilled), **Done** and **Snooze**.
 - Paying the person ticks off a matching reminder due within 7 days. Repeating reminders roll to the next week or month.
 

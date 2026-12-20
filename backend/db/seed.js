@@ -197,6 +197,28 @@ async function main() {
     for (const p of people) for (const a of p.accts)
       await client.query("UPDATE accounts SET balance_cents = $1 WHERE id = $2", [a.balance, a.id]);
 
+    // A few reminders so the feature isn't empty after a reset. One is already due, so it
+    // pops up in the assistant chat (and the banner) as soon as that customer logs in.
+    {
+    const byEmail = (email) => people.find((p) => p.email === email);
+    const at = (days, hour = 9) => { const d = new Date(); d.setDate(d.getDate() + days); d.setHours(hour, 0, 0, 0); return d; };
+    const firstOfNextMonth = () => { const d = new Date(); return new Date(d.getFullYear(), d.getMonth() + 1, 1, 9); };
+    const tenthNext = () => { const d = new Date(); const t = new Date(d.getFullYear(), d.getMonth(), 10, 9); return t > d ? t : new Date(d.getFullYear(), d.getMonth() + 1, 10, 9); };
+    const ayesha = byEmail("ayesha@demo.bankmate"), omar = byEmail("omar@demo.bankmate"), sara = byEmail("sara@demo.bankmate"), bright = byEmail("brightutil@demo.bankmate");
+    const reminders = [
+      [ayesha, "Pay Omar Siddiqui $40.00", 4000, omar, new Date(Date.now() - 10 * 60000), "none", "chat"],
+      [ayesha, "Pay Sara Ahmed $450.00", 45000, sara, firstOfNextMonth(), "monthly", "suggested"],
+      [ayesha, "Call the bank about my new card", null, null, at(2, 11), "none", "manual"],
+      [omar, "Pay Sara Ahmed $200.00", 20000, sara, tenthNext(), "monthly", "suggested"],
+      [omar, "Pay Bright Utilities", null, bright, new Date(Date.now() - 5 * 60000), "none", "chat"],
+      [sara, "Split dinner with Ayesha", null, ayesha, at(1, 19), "none", "chat"],
+    ];
+    for (const [u, title, cents, to, due, repeat, source] of reminders)
+      await client.query(
+        `INSERT INTO reminders (user_id, title, amount_cents, recipient_account_id, due_at, repeat, source) VALUES ($1,$2,$3,$4,$5,$6,$7)`,
+        [u.id, title, cents, to ? to.accts[0].id : null, due, repeat, source]);
+    }
+
     await client.query(
       `INSERT INTO audit_log (user_id, action, details) VALUES (NULL, 'seed', $1)`,
       [{ customers: people.length, transactions: txRows.length }]

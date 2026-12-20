@@ -367,7 +367,8 @@ app.patch("/api/reminders/:id", async (req, res) => {
   else if (action === "cancel") await pool.query("UPDATE reminders SET status = 'cancelled' WHERE id = $1", [r.id]);
   else return res.status(400).json({ error: "Unknown action" });
   await audit(pool, { userId: req.user.id, action: "reminder_" + action, details: { id: r.id, title: r.title } });
-  res.json({ ok: true });
+  const { rows: [updated] } = await pool.query("SELECT * FROM reminders WHERE id = $1", [r.id]);
+  res.json({ ok: true, ...updated });
 });
 
 // ---------- Admin: the full record of everything ----------

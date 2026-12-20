@@ -35,7 +35,7 @@ function App() {
     // State is set after /me resolves, not synchronously.
     // eslint-disable-next-line react-hooks/set-state-in-effect
     if (getToken()) refresh();
-    const onLogout = () => setMe(null);
+    const onLogout = () => { sessionStorage.clear(); setMe(null); };
     window.addEventListener("bankmate:logout", onLogout);
     return () => window.removeEventListener("bankmate:logout", onLogout);
   }, [refresh]);
@@ -43,6 +43,7 @@ function App() {
   async function logout() {
     await api("/auth/logout", { method: "POST" }).catch(() => {});
     setToken(null);
+    sessionStorage.clear(); // saved chat and announced reminders belong to this login
     setMe(null);
   }
 

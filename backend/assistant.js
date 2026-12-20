@@ -106,11 +106,14 @@ async function createReminder(db, user, { title, amount, person, due, repeat, so
 function reminderTitle(msg, person, amount) {
   if (person) return `Pay ${person.business_name || person.full_name}${amount ? " " + money(amount) : ""}`;
   const t = msg.text
-    .replace(/^\s*(please\s+)?(\w{4,8})\s+me\s+(to|about|that)?\s*/i, (m, _p, w) => (nlu.editDistance(w.toLowerCase(), "remind") <= 2 ? "" : m))
-    .replace(/^(please\s+)?(can you\s+)?(set\s+(a\s+)?reminder\s+(to|for)?|remind\s+me\s+(to|about|that)?|alert me (to|about)?|don'?t let me forget (to)?)\s*/i, "")
+    .replace(/^\s*(please\s+)?(\w{4,8})\s+me\b\s*(to|about|that)?\s*/i, (m, _p, w) => (nlu.editDistance(w.toLowerCase(), "remind") <= 2 ? "" : m))
+    .replace(/^(please\s+)?(can you\s+)?((set|add|create|make)\s+(a\s+|an\s+)?(reminder|alert)\s*(to|for|about)?|remind\s+me\b\s*(to|about|that)?|alert me (to|about)?|don'?t let me forget (to)?)\s*/i, "")
     .replace(/\b(today|tonight|tomorrow|next (week|month)|in \d+ \w+|on (the )?\d{1,2}(st|nd|rd|th)?|every (week|month|\w+day)|(on |next |this )?(mon|tues|wednes|thurs|fri|satur|sun)day|at \d{1,2}(:\d{2})?\s*(am|pm)?|\d{1,2}(:\d{2})?\s*(am|pm)|monthly|weekly)\b/gi, "")
-    .replace(/\s{2,}/g, " ").trim().replace(/[.!?,]+$/, "");
-  return t ? t[0].toUpperCase() + t.slice(1) : "Reminder";
+    .replace(/\s{2,}/g, " ").trim().replace(/[.!?,]+$/, "")
+    .replace(/^(to|about|that|for)\s+/i, "");
+  // Nothing left but filler ("set a reminder", "remind me", "please") → no title yet.
+  if (!t || /^(please|a|an|the|one|something|reminder|for me|pls|plz)?$/i.test(t)) return null;
+  return t[0].toUpperCase() + t.slice(1);
 }
 
 function reminderAction(p, name) {
@@ -254,13 +257,31 @@ async function answer(db, user, text) {
   const amount = nlu.parseAmount(lower, { loose: nlu.has(msg, W.remind) || nlu.has(msg, W.pay) || nlu.has(msg, W.afford) });
   const when = nlu.parseWhen(lower);
 
+  // --- Finish a reminder we asked "what?" about ---
+  if (ctx.pending?.needsWhat && !nlu.has(msg, W.cancel)) {
+    const p = ctx.pending;
+    ctx.pending = null;
+    const title = reminderTitle(msg, person, amount) || msg.text.trim().replace(/^./, (c) => c.toUpperCase()).slice(0, 120);
+    const due = when.found ? when.due : p.due;
+    const repeat = when.found && when.repeat !== "none" ? when.repeat : p.repeat;
+    if (!due) {
+      ctx.pending = { title, amount, person, repeat };
+      return { reply: `Got it: “${title}”. When should I remind you? (e.g. in 30 minutes, tomorrow at 9am, Friday, every month on the 1st)` };
+    }
+    const r = await createReminder(db, user, { title, amount, person, due, repeat });
+    return {
+      reply: `Done. I'll remind you to “${r.title}” on ${dateTime(r.due_at)}${r.repeat !== "none" ? `, repeating ${r.repeat}` : ""}. It will pop up here in the chat when it's due.`,
+      actions: [{ label: "Undo", type: "cancel_reminder", id: r.id }, { label: "See reminders", type: "open", page: "reminders" }],
+    };
+  }
+
   // --- Finish a reminder we asked "when?" about ---
   if (ctx.pending && when.found && !nlu.has(msg, W.cancel)) {
     const p = ctx.pending;
     ctx.pending = null;
     const r = await createReminder(db, user, { ...p, due: when.due, repeat: when.repeat !== "none" ? when.repeat : p.repeat });
     return {
-      reply: `Done. I'll remind you to “${r.title}” on ${dateTime(r.due_at)}${r.repeat !== "none" ? `, repeating ${r.repeat}` : ""}.`,
+      reply: `Done. I'll remind you to “${r.title}” on ${dateTime(r.due_at)}${r.repeat !== "none" ? `, repeating ${r.repeat}` : ""}. It will pop up here in the chat when it's due.`,
       actions: [{ label: "Undo", type: "cancel_reminder", id: r.id }, { label: "See reminders", type: "open", page: "reminders" }],
     };
   }
@@ -324,6 +345,10 @@ async function answer(db, user, text) {
   }
   if (createAsk) {
     const draft = { title: reminderTitle(msg, person, amount), amount, person, repeat: when.repeat };
+    if (!draft.title) {
+      ctx.pending = { needsWhat: true, due: when.found ? when.due : null, repeat: when.repeat };
+      return { reply: `Sure. What should I remind you about${when.found ? ` on ${dateTime(when.due)}` : ", and when"}? For example “pay Omar $50 on Friday” or “call the bank tomorrow at 10am”.` };
+    }
     if (person && !amount && person.recurring?.steadyAmount) {
       draft.amount = person.recurring.typical; // suggest their usual amount
       draft.title = reminderTitle(msg, person, draft.amount);
@@ -337,7 +362,7 @@ async function answer(db, user, text) {
       ? `\nFor reference: you usually send ${person.name} ${money(person.median)} (most ever ${money(person.max)}).`
       : person ? `\nNote: you haven't sent money to ${person.business_name || person.full_name} before.` : "";
     return {
-      reply: `Done. I'll remind you to “${r.title}” on ${dateTime(r.due_at)}${r.repeat !== "none" ? `, repeating ${r.repeat}` : ""}.${extra}`,
+      reply: `Done. I'll remind you to “${r.title}” on ${dateTime(r.due_at)}${r.repeat !== "none" ? `, repeating ${r.repeat}` : ""}. It will pop up here in the chat when it's due.${extra}`,
       actions: [{ label: "Undo", type: "cancel_reminder", id: r.id }, { label: "See reminders", type: "open", page: "reminders" }],
     };
   }
