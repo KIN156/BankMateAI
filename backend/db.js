@@ -12,6 +12,19 @@ const pool = new Pool({
   // Neon requires TLS with a valid certificate; a local Postgres usually has none.
   ssl: /localhost|127\.0\.0\.1/.test(process.env.DATABASE_URL) ? false : true,
   max: 10,
+  // Neon closes idle connections and laptops sleep or change networks: don't keep
+  // idle connections around long, and give up quickly on a dead network.
+  idleTimeoutMillis: 30000,
+  connectionTimeoutMillis: 15000,
+  keepAlive: true,
+});
+
+// A pooled connection that drops while idle (sleep, Wi-Fi change, Neon suspending the
+// compute) raises an error on the pool. Without this handler Node treats it as unhandled
+// and the whole server crashes. The pool discards that connection and opens a new one
+// for the next query, so logging it is enough.
+pool.on("error", (err) => {
+  console.warn(`[db] idle database connection dropped (${err.code || err.message}); a new one will be opened when needed`);
 });
 
 // Run fn(client) inside BEGIN/COMMIT, rolling back on any error.

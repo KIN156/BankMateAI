@@ -9,9 +9,14 @@ export default function Login({ onLogin }) {
   const [demoUsers, setDemoUsers] = useState([]);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
+  const [serverDown, setServerDown] = useState(false);
 
   useEffect(() => {
-    api("/demo-users").then(setDemoUsers).catch(() => {});
+    // If the backend is not running, say so instead of quietly showing no demo customers.
+    const load = () => api("/demo-users").then((u) => { setDemoUsers(u); setServerDown(false); }).catch(() => setServerDown(true));
+    load();
+    const t = setInterval(() => { if (!document.hidden) load(); }, 10000);
+    return () => clearInterval(t);
   }, []);
 
   const set = (k) => (e) => setForm({ ...form, [k]: e.target.value });
@@ -67,6 +72,11 @@ export default function Login({ onLogin }) {
           {mode === "register" && <p className="muted small">New accounts start with demo money: $2,500 personal, $25,000 business.</p>}
         </form>
 
+        {serverDown && (
+          <p className="error" role="alert">
+            Can't reach the BankMate server, so logins and demo customers aren't available. Start it with <code>npm start</code> in the <code>backend</code> folder. This page retries every 10 seconds.
+          </p>
+        )}
         {demoUsers.length > 0 && mode === "login" && (
           <div className="demo-users">
             <p className="muted small">Or log in as a demo customer (password <code>{DEMO_PASSWORD}</code>):</p>
