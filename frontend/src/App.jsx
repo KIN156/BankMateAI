@@ -1,186 +1,88 @@
-
-import { useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import "./App.css";
+import { api, getToken, setToken } from "./api";
+import Login from "./pages/Login";
+import { Overview, SendMoney, Transactions, Insights, Assistant, Activity, Admin } from "./pages/Banking";
+import Reminders, { DueBanner } from "./pages/Reminders";
+
+const CUSTOMER_NAV = [
+  ["overview", "Overview"],
+  ["send", "Send Money"],
+  ["transactions", "Transactions"],
+  ["insights", "Spending Insights"],
+  ["reminders", "Reminders"],
+  ["assistant", "AI Assistant"],
+  ["activity", "Security"],
+];
+const ADMIN_NAV = [["admin", "Bank records"], ["activity", "My activity"]];
 
 function App() {
+  const [me, setMe] = useState(null);
+  const [checking, setChecking] = useState(Boolean(getToken()));
+  const [page, setPage] = useState("overview");
+  const [prefill, setPrefill] = useState(null);
+  const [reminderTick, setReminderTick] = useState(0);
+  const bumpReminders = () => setReminderTick((n) => n + 1);
+  // Navigate, optionally carrying a prefilled transfer (from a reminder or the assistant).
+  const go = (p, data = null) => { setPrefill(data); setPage(p); };
 
-  const [message, setMessage] = useState("");
+  const refresh = useCallback(async () => {
+    try { setMe(await api("/me")); } catch { setMe(null); }
+    setChecking(false);
+  }, []);
 
-  const [isLoading, setIsLoading] = useState(false); //added line
+  useEffect(() => {
+    // State is set after /me resolves, not synchronously.
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    if (getToken()) refresh();
+    const onLogout = () => { sessionStorage.clear(); setMe(null); };
+    window.addEventListener("bankmate:logout", onLogout);
+    return () => window.removeEventListener("bankmate:logout", onLogout);
+  }, [refresh]);
 
-  const [messages, setMessages] = useState([
-    {
-      role: "assistant",
-      text: "Hello! How can I help you with your banking today?"
-    }
-  ]);
-
-  // function sendMessage(event) {
-
-  //   event.preventDefault();
-
-  //   if (message.trim() === "") return;
-
-  //   const userMessage = {
-  //     role: "user",
-  //     text: message.trim()
-  //   };
-
-  //   const assistantMessage = {
-  //     role: "assistant",
-  //     text: "I received your message. My banking intelligence will be connected soon."
-  //   };
-
-  //   setMessages((previousMessages) => [
-  //     ...previousMessages,
-  //     userMessage,
-  //     assistantMessage
-  //   ]);
-
-  //   setMessage("");
-  // }
-
-async function sendMessage(event) {
-
-  event.preventDefault();
-
-  if (!message.trim() || isLoading) return;
-
-  const userMessage = {
-    role: "user",
-    text: message.trim()
-  };
-
-  setMessages((previousMessages) => [
-    ...previousMessages,
-    userMessage
-  ]);
-
-  setMessage("");
-  setIsLoading(true);
-
-  try {
-
-    const response = await fetch(
-      "http://localhost:5001/api/chat",
-      {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json"
-        },
-        body: JSON.stringify({
-          message: userMessage.text
-        })
-      }
-    );
-
-    if (!response.ok) {
-      throw new Error("Failed to get a response");
-    }
-
-    const data = await response.json();
-
-    const assistantMessage = {
-      role: "assistant",
-      text: data.reply
-    };
-
-    setMessages((previousMessages) => [
-      ...previousMessages,
-      assistantMessage
-    ]);
-
-  } catch (error) {
-
-    console.error(error);
-
-    setMessages((previousMessages) => [
-      ...previousMessages,
-      {
-        role: "assistant",
-        text: "Sorry, I am unable to connect to the server. Please try again."
-      }
-    ]);
-
-  } finally {
-
-    setIsLoading(false);
-
+  async function logout() {
+    await api("/auth/logout", { method: "POST" }).catch(() => {});
+    setToken(null);
+    sessionStorage.clear(); // saved chat and announced reminders belong to this login
+    setMe(null);
   }
-}
 
+  if (checking) return <div className="login-page"><p className="muted">Loading…</p></div>;
+  if (!me) return <Login onLogin={(user) => { setPage(user.customer_type === "admin" ? "admin" : "overview"); refresh(); }} />;
+
+  const isAdmin = me.user.customer_type === "admin";
+  const nav = isAdmin ? ADMIN_NAV : CUSTOMER_NAV;
+  const title = nav.find(([k]) => k === page)?.[1] || "";
 
   return (
     <div className="app">
-
       <aside className="sidebar">
         <h2>BankMate AI</h2>
-
+        <div className="who">
+          <span className={`badge ${me.user.customer_type}`}>{me.user.customer_type}</span>
+          <strong>{me.user.business_name || me.user.full_name}</strong>
+          <span className="small">{me.user.email}</span>
+        </div>
         <nav>
-          <button>AI Assistant</button>
-          <button>Spending Insights</button>
-          <button>Reminders</button>
-          <button>Security</button>
+          {nav.map(([key, label]) => (
+            <button key={key} className={page === key ? "active" : ""} onClick={() => go(key)}>{label}</button>
+          ))}
+          <button onClick={logout}>Log out</button>
         </nav>
       </aside>
 
       <main className="main-content">
-
-        <header className="header">
-          <h3>AI Assistant</h3>
-        </header>
-
-        <section className="chat-container">
-
-          <div className="chat-heading">
-            <h1>Your Personal Banking Assistant</h1>
-            <p>Ask me anything about your banking.</p>
-          </div>
-
-          <div className="chat-messages" aria-live="polite">
-
-            {messages.map((item, index) => (
-              <div
-                key={index}
-                className={`message ${item.role}`}
-              >
-                {item.text}
-              </div>
-            ))}
-{isLoading && (
-  <div className="message assistant">
-    BankMate AI is thinking...
-  </div>
-)} 
-          </div>
-
-          <form
-            className="chat-input"
-            onSubmit={sendMessage}
-          >
-
-            <input
-              type="text"
-              placeholder="Type your message..."
-              aria-label="Your banking question"
-              value={message}
-              onChange={(event) =>
-                setMessage(event.target.value)
-              }
-            />
-
-            <button
-  type="submit"
-  disabled={!message.trim() || isLoading}
->
-  {isLoading ? "Sending..." : "Send"}
-</button>
-          </form>
-
-        </section>
-
+        <header className="header"><h3>{title}</h3></header>
+        {!isAdmin && <DueBanner go={go} refreshKey={reminderTick + page} />}
+        {page === "overview" && <Overview me={me} go={go} />}
+        {page === "send" && <SendMoney key={JSON.stringify(prefill)} me={me} prefill={prefill} onDone={() => { refresh(); bumpReminders(); }} />}
+        {page === "transactions" && <Transactions />}
+        {page === "insights" && <Insights />}
+        {page === "assistant" && <Assistant me={me} go={go} onRemindersChanged={bumpReminders} />}
+        {page === "reminders" && <Reminders go={go} onChange={bumpReminders} />}
+        {page === "activity" && <Activity />}
+        {page === "admin" && isAdmin && <Admin />}
       </main>
-
     </div>
   );
 }
